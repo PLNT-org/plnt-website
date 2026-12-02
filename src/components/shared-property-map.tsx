@@ -555,6 +555,11 @@ export default function SharedPropertyMap({
   // Correcting a count: the number being typed, or null when not correcting.
   const [correctDraft, setCorrectDraft] = useState<string | null>(null)
   const [countBusy, setCountBusy] = useState(false)
+  // Editing a published bay's species and container size on its card. Keyed by the
+  // bay's id, so selecting another bay drops a half-typed edit.
+  const [bayEdit, setBayEdit] = useState<{ id: string; species: string; size: string } | null>(null)
+  const [bayEditBusy, setBayEditBusy] = useState(false)
+  const [bayEditError, setBayEditError] = useState('')
   const baysLayerRef = useRef<L.LayerGroup | null>(null)
 
   const plotsLayerRef = useRef<L.LayerGroup | null>(null)
@@ -2388,6 +2393,38 @@ export default function SharedPropertyMap({
     },
     [selectedBay, data.accessToken, token, correctDraft, viewerEmail]
   )
+
+  // Save a published bay's species and container size. Only those two keys are sent
+  // (the route ignores anything else on a bay), so its name, block, outline and count stay put.
+  const saveBayDetails = useCallback(async () => {
+    if (!bayEdit || !data.accessToken) return
+    const size = bayEdit.size.trim()
+    if (size && !(Number(size) > 0)) {
+      setBayEditError('Container size must be a number of gallons.')
+      return
+    }
+    setBayEditBusy(true)
+    setBayEditError('')
+    try {
+      const res = await fetch(`/api/share/${token}/plots?k=${encodeURIComponent(data.accessToken)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: bayEdit.id, species: bayEdit.species, size }),
+      })
+      const body = await res.json()
+      if (!res.ok) {
+        setBayEditError(body.error || 'Could not save changes.')
+        return
+      }
+      // Merge rather than replace: the PATCH response has no flightKeys.
+      setPlots((prev) => prev.map((p) => (p.id === body.plot.id ? { ...p, ...body.plot } : p)))
+      setBayEdit(null)
+    } catch {
+      setBayEditError('Something went wrong. Please try again.')
+    } finally {
+      setBayEditBusy(false)
+    }
+  }, [bayEdit, data.accessToken, token])
 
   // Tear down an in-progress drawing: remove map handlers + temporary layers.
   const teardownDraw = useCallback(() => {
@@ -4339,17 +4376,24 @@ export default function SharedPropertyMap({
               <div className="text-lg font-semibold text-gray-900 leading-tight">{plotTitle(selectedBay)}</div>
               {/* The species is the headline under the name: a leaf and bold green text. Drawn plots add the pot size. */}
               {selectedBay.species ? (
-                <div className="mt-1 flex items-start gap-1.5 text-sm font-semibold text-[#0f2e1d] leading-snug">
+                <div
+                  className="mt-1 flex items-start gap-1.5 text-sm font-semibold text-[#0f2e1d] leading-snug"
+                  data-testid="bay-details"
+                >
                   <Leaf className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
                   <span>
                     {selectedBay.species}
                     {selectedBay.size != null && <span className="font-normal text-gray-500"> · {selectedBay.size}-Gallon</span>}
                   </span>
                 </div>
-              ) : (
-                !selectedBay.bayRef && (
-                  <div className="text-[11px] text-gray-500">{selectedBay.size != null ? `${selectedBay.size}-Gallon` : 'Drawn on the map'}</div>
+              ) : selectedBay.bayRef ? (
+                selectedBay.size != null && (
+                  <div className="mt-1 text-sm text-gray-500" data-testid="bay-details">
+                    {selectedBay.size}-Gallon
+                  </div>
                 )
+              ) : (
+                <div className="text-[11px] text-gray-500">{selectedBay.size != null ? `${selectedBay.size}-Gallon` : 'Drawn on the map'}</div>
               )}
             </div>
             <button
@@ -4489,6 +4533,64 @@ export default function SharedPropertyMap({
               </div>
             )}
           </div>
+          {selectedBay.bayRef &&
+            (bayEdit?.id === selectedBay.id ? (
+              <div className="px-4 mt-2 flex flex-col gap-2" data-testid="bay-edit-form">
+                <label className="text-[11px] text-gray-500 flex flex-col gap-1">
+                  Species
+                  <input
+                    type="text"
+                    list="plnt-species"
+                    autoComplete="off"
+                    value={bayEdit.species}
+                    onChange={(e) => setBayEdit({ ...bayEdit, species: e.target.value })}
+                    placeholder="Start typing… e.g. Acer rubrum"
+                    className="rounded-md border border-gray-300 px-2 py-1.5 text-sm text-gray-900"
+                  />
+                </label>
+                <label className="text-[11px] text-gray-500 flex flex-col gap-1">
+                  Container size (gal)
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    value={bayEdit.size}
+                    onChange={(e) => setBayEdit({ ...bayEdit, size: e.target.value })}
+                    placeholder="e.g. 5"
+                    className="w-28 rounded-md border border-gray-300 px-2 py-1.5 text-sm text-gray-900 tabular-nums"
+                  />
+                </label>
+                {bayEditError && <p className="text-xs text-red-600">{bayEditError}</p>}
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={saveBayDetails}
+                    disabled={bayEditBusy}
+                    className="rounded-md bg-[#0f2e1d] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#143d27] disabled:opacity-40"
+                  >
+                    {bayEditBusy ? 'Saving…' : 'Save'}
+                  </button>
+                  <button onClick={() => setBayEdit(null)} className="text-sm text-gray-500 hover:text-gray-800">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex gap-2 px-4 mt-2">
+                <button
+                  onClick={() => {
+                    setBayEditError('')
+                    setBayEdit({
+                      id: selectedBay.id,
+                      species: selectedBay.species || '',
+                      size: selectedBay.size != null ? String(selectedBay.size) : '',
+                    })
+                  }}
+                  className="flex-1 rounded-md border border-gray-300 px-2 py-1.5 text-sm font-medium text-[#0f2e1d] hover:bg-gray-50"
+                >
+                  Edit details
+                </button>
+              </div>
+            ))}
           {!selectedBay.bayRef && (
             <div className="flex gap-2 px-4 mt-2">
               <button

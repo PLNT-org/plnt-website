@@ -212,6 +212,25 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'A plot id is required.' }, { status: 400 })
   }
 
+  // A published bay (bay_ref set) belongs to PLNT's bay-layer sync: a viewer may tag
+  // its species and container size, nothing else. Its block, bay/bed name, dates and
+  // count are dropped here whatever the body carries (counts go through /plot-counts).
+  const { data: existing, error: findError } = await supabaseAdmin
+    .from('share_plots')
+    .select('id, bay_ref')
+    .eq('id', id)
+    .eq('share_id', shareId)
+    .maybeSingle()
+  if (findError) {
+    return NextResponse.json({ error: findError.message }, { status: 500 })
+  }
+  if (!existing) {
+    return NextResponse.json({ error: 'Plot not found.' }, { status: 404 })
+  }
+  if (existing.bay_ref) {
+    body = { id, ...('size' in body ? { size: body.size } : {}), ...('species' in body ? { species: body.species } : {}) }
+  }
+
   const update: Record<string, any> = { updated_at: new Date().toISOString() }
   if ('block' in body) {
     const n = body.block === null || body.block === '' ? null : Number.parseInt(String(body.block), 10)
@@ -222,7 +241,7 @@ export async function PATCH(request: NextRequest) {
     update.container_size = Number.isFinite(n as number) ? n : null
   }
   if ('species' in body) {
-    update.species = typeof body.species === 'string' && body.species.trim() ? body.species.trim() : null
+    update.species = typeof body.species === 'string' && body.species.trim() ? body.species.trim().slice(0, 200) : null
   }
   if ('readinessDate' in body) {
     update.readiness_date =
