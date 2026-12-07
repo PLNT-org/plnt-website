@@ -2247,9 +2247,14 @@ export default function SharedPropertyMap({
     }
     return { stressed, sparse, reasons: Array.from(reasons.entries()).sort((a, b) => b[1] - a[1]) }
   }, [healthRows, selectedBay, pointEdits])
-  // How a drawn plot is titled on its card and in messages.
+  // How a plot is titled on its card and in messages. A published bay shows its bed name when it
+  // has one: bay_ref must be unique across the share, so two sites on one link that both number
+  // their bays from 1 keep distinct bay_refs and show the shared-style number from bed_ref.
   const plotTitle = (p: SharePlot) =>
-    p.bayRef ? `Bay ${p.bayRef}` : p.bedRef ? `Bay ${p.bedRef}` : p.block != null ? `Block ${p.block}` : p.species || 'Your plot'
+    p.bayRef ? `Bay ${p.bedRef || p.bayRef}` : p.bedRef ? `Bay ${p.bedRef}` : p.block != null ? `Block ${p.block}` : p.species || 'Your plot'
+  // The name shown for a work order's bay (its plot's bed name when the plot is still on the link).
+  const orderBayName = (o: { plotId?: string | null; bayRef?: string | null }) =>
+    (o.plotId && plots.find((p) => p.id === o.plotId)?.bedRef) || o.bayRef || '—'
 
   // Draw the published bays: one colour for the client, confidence colours for
   // the reviewer view, the selected bay in yellow. Hover shows the bay and count.
@@ -4710,12 +4715,12 @@ export default function SharedPropertyMap({
                       type="checkbox"
                       checked={o.status === 'done'}
                       onChange={(e) => setOrderStatus(o, e.target.checked ? 'done' : 'open')}
-                      aria-label={`Mark ${taskLabel(o.task)} on bay ${o.bayRef ?? ''} done`}
+                      aria-label={`Mark ${taskLabel(o.task)} on bay ${orderBayName(o)} done`}
                       className="h-4 w-4 accent-[#0f2e1d]"
                     />
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium text-gray-900 truncate">
-                        {taskLabel(o.task)} · Bay {o.bayRef ?? '—'}
+                        {taskLabel(o.task)} · Bay {orderBayName(o)}
                         {o.plantCountAtCreation != null && (
                           <span className="font-normal text-gray-500"> ({o.plantCountAtCreation.toLocaleString()} plants)</span>
                         )}
