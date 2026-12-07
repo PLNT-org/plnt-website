@@ -99,9 +99,12 @@ export async function POST(
 
     const allowed: string[] = share.allowed_emails || []
     // '*' on the allowlist opens the link to anyone who enters an email (the
-    // demo link). The email is still asked for and logged.
+    // demo link). An entry starting with '@' (e.g. '@client.com') admits any
+    // address at exactly that domain. The email is still asked for and logged.
     const openToAnyone = allowed.includes('*')
-    if (!openToAnyone && !allowed.includes(normalizedEmail)) {
+    const emailDomain = '@' + normalizedEmail.split('@').pop()
+    const domainAllowed = allowed.some((e) => e.startsWith('@') && e.trim().toLowerCase() === emailDomain)
+    if (!openToAnyone && !domainAllowed && !allowed.includes(normalizedEmail)) {
       await logShareAccess({
         request, linkType: 'share', token: params.token, outcome: 'denied_email',
         email: normalizedEmail, shareId: share.id,
@@ -250,7 +253,7 @@ export async function POST(
             .sort(flightSort),
         }
       })
-    // A viewer let in by the '*' rule isn't on this share's list, so the query
+    // A viewer let in by the '*' or '@domain' rule isn't on this share's list, so the query
     // above misses it; add the share itself so its dropdown still shows.
     if (!locations.some((l) => l.token === params.token)) {
       locations.unshift({
