@@ -2247,14 +2247,25 @@ export default function SharedPropertyMap({
     }
     return { stressed, sparse, reasons: Array.from(reasons.entries()).sort((a, b) => b[1] - a[1]) }
   }, [healthRows, selectedBay, pointEdits])
-  // How a plot is titled on its card and in messages. A published bay shows its bed name when it
-  // has one: bay_ref must be unique across the share, so two sites on one link that both number
-  // their bays from 1 keep distinct bay_refs and show the shared-style number from bed_ref.
+  // The name a published bay is shown by.
+  //  - bay_ref must be unique across the share, so a link that carries two sites numbering their
+  //    bays from 1 stores a site prefix in bay_ref ("M-9") and the plain number in bed_ref ("9"):
+  //    the bed_ref is the name.
+  //  - A structured bay_ref ("26-9" in bed "26", "L-6") is the bay's own name and is shown as is.
+  //  - A bare running ref ("B1" in bed "2C") says nothing to the grower: the bay shows its bed.
+  const bayName = (bayRef: string, bedRef?: string | null) => {
+    if (!bedRef || bayRef === bedRef) return bayRef
+    if (bayRef.endsWith(`-${bedRef}`) && !bayRef.startsWith(`${bedRef}-`)) return bedRef
+    return bayRef.includes('-') ? bayRef : bedRef
+  }
+  // How a plot is titled on its card and in messages.
   const plotTitle = (p: SharePlot) =>
-    p.bayRef ? `Bay ${p.bedRef || p.bayRef}` : p.bedRef ? `Bay ${p.bedRef}` : p.block != null ? `Block ${p.block}` : p.species || 'Your plot'
-  // The name shown for a work order's bay (its plot's bed name when the plot is still on the link).
-  const orderBayName = (o: { plotId?: string | null; bayRef?: string | null }) =>
-    (o.plotId && plots.find((p) => p.id === o.plotId)?.bedRef) || o.bayRef || '—'
+    p.bayRef ? `Bay ${bayName(p.bayRef, p.bedRef)}` : p.bedRef ? `Bay ${p.bedRef}` : p.block != null ? `Block ${p.block}` : p.species || 'Your plot'
+  // The name shown for a work order's bay (its plot's display name when the plot is still on the link).
+  const orderBayName = (o: { plotId?: string | null; bayRef?: string | null }) => {
+    const plot = o.plotId ? plots.find((p) => p.id === o.plotId) : null
+    return (plot?.bayRef && bayName(plot.bayRef, plot.bedRef)) || o.bayRef || '—'
+  }
 
   // Draw the published bays: one colour for the client, confidence colours for
   // the reviewer view, the selected bay in yellow. Hover shows the bay and count.
