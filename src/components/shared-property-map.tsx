@@ -2247,12 +2247,17 @@ export default function SharedPropertyMap({
     }
     return { stressed, sparse, reasons: Array.from(reasons.entries()).sort((a, b) => b[1] - a[1]) }
   }, [healthRows, selectedBay, pointEdits])
-  // The name a published bay is shown by. bay_ref must be unique across the share, so a link that
-  // carries two sites numbering their bays from 1 stores a site prefix in bay_ref ("M-9") and the
-  // plain number in bed_ref ("9"): there the bed_ref is the name. Everywhere else bed_ref is the
-  // bed the bay belongs to ("26" for bay "26-9", "2C" for "B1") and the bay keeps its own ref.
-  const bayName = (bayRef: string, bedRef?: string | null) =>
-    bedRef && bayRef !== bedRef && bayRef.endsWith(`-${bedRef}`) && !bayRef.startsWith(`${bedRef}-`) ? bedRef : bayRef
+  // The name a published bay is shown by.
+  //  - bay_ref must be unique across the share, so a link that carries two sites numbering their
+  //    bays from 1 stores a site prefix in bay_ref ("M-9") and the plain number in bed_ref ("9"):
+  //    the bed_ref is the name.
+  //  - A structured bay_ref ("26-9" in bed "26", "L-6") is the bay's own name and is shown as is.
+  //  - A bare running ref ("B1" in bed "2C") says nothing to the grower: the bay shows its bed.
+  const bayName = (bayRef: string, bedRef?: string | null) => {
+    if (!bedRef || bayRef === bedRef) return bayRef
+    if (bayRef.endsWith(`-${bedRef}`) && !bayRef.startsWith(`${bedRef}-`)) return bedRef
+    return bayRef.includes('-') ? bayRef : bedRef
+  }
   // How a plot is titled on its card and in messages.
   const plotTitle = (p: SharePlot) =>
     p.bayRef ? `Bay ${bayName(p.bayRef, p.bedRef)}` : p.bedRef ? `Bay ${p.bedRef}` : p.block != null ? `Block ${p.block}` : p.species || 'Your plot'
