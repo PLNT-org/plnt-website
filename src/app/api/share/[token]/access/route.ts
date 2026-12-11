@@ -22,6 +22,8 @@ interface StoredLayer {
   points_path?: string
   health_path?: string // flagged plants ([[lat,lng,kind,reason],...]) next to points.json
   plot_size_path?: string // average plant size per plot ({unit, plots: {plotId: {height, width, ...}}})
+  // List this flight's published bays that carry a species in the inventory (e.g. tree species blocks).
+  inventory_bays?: boolean
   // When present, only these addresses get the health flags (staff review before a client sees them).
   health_emails?: string[]
   max_zoom?: number // deepest zoom level tiles were generated for (default 22)
@@ -142,6 +144,7 @@ export async function POST(
         value_max: layer.value_max,
         plant_count: layer.plant_count,
         maxNativeZoom: layer.max_zoom ?? 22,
+        inventoryBays: layer.inventory_bays === true,
       }
       if (layer.tiled) {
         const out: Record<string, any> = { ...base, tilesUrl: tileUrlTemplate(

@@ -211,6 +211,7 @@ export interface ShareLayer {
   pointsUrl?: string // signed URL to points.json ([[lat,lng],...]); per-plant dots, RGB only
   healthUrl?: string // signed URL to health.json ([[lat,lng,kind,reason],...]); flagged plants, RGB only
   plotSizeUrl?: string // signed URL to plot_sizes.json; average plant height / crown width per plot, RGB only
+  inventoryBays?: boolean // this flight lists its published species bays in the inventory (RGB only)
   maxNativeZoom?: number // deepest zoom this layer has tiles for (default 22)
   fieldTargetsUrl?: string // signed URL to field-targets.json; only sent to viewers cleared for it
   fieldTargetsLabel?: string // panel/drawer title, e.g. "Height check (20)"
@@ -3096,15 +3097,19 @@ export default function SharedPropertyMap({
   // inside). A block with no species still has a count — its dots — so it gets
   // a line of its own (species "—") rather than vanishing from the table.
   // Published bays (bayRef) show their counts on the bay card and stay out of
-  // the inventory. A walkthrough may name the blocks the inventory lists
+  // the inventory, except on a flight PLNT switched on for it (inventory_bays on the
+  // RGB layer): there a bay tagged with a species is listed with its published count,
+  // and only if it was counted on that flight (e.g. tree species blocks). A walkthrough may name the blocks the inventory lists
   // (`inventory_blocks`, e.g. only the hand-counted ones); species plots that
   // fall outside those blocks drop out with them.
   const invBlockSet = tour?.inventory_blocks?.length ? new Set(tour.inventory_blocks) : null
   const blockPlots = plots.filter(
     (p) => p.block != null && !p.bayRef && (!invBlockSet || invBlockSet.has(p.block))
   )
+  const bayOnThisFlight = (p: SharePlot) =>
+    !!rgbLayer?.inventoryBays && !!p.bayRef && !!flightKey && !!p.flightKeys?.includes(flightKey)
   const speciesRows = plots
-    .filter((p) => !!p.species && !p.bayRef)
+    .filter((p) => !!p.species && (!p.bayRef || bayOnThisFlight(p)))
     .map((sp) => {
       const ring = sp.boundary?.coordinates?.[0]
       // A plot that is its own block (numbered and tagged with a species) is that block;
@@ -3126,14 +3131,17 @@ export default function SharedPropertyMap({
         size: sp.size ?? block?.size ?? null,
         block: block?.block ?? null,
         blockId: block?.id ?? null,
-        bay: sp.bedRef ?? null, // the bay/bed the viewer named for this plot, shown when it has no block
+        // the bay/bed the viewer named for this plot (or a published bay's name), shown when it has no block
+        bay: sp.bayRef ? bayName(sp.bayRef, sp.bedRef) : sp.bedRef ?? null,
+        published: !!sp.bayRef,
         readinessDate: sp.readinessDate ?? null,
         plantedDate: sp.plantedDate ?? null,
       }
     })
   const blocksWithSpecies = new Set(speciesRows.map((r) => r.blockId).filter(Boolean))
   const inventoryRows = [
-    ...speciesRows.filter((r) => !invBlockSet || r.blockId),
+    // A walkthrough's block list limits hand-drawn plots only; published species bays always stay.
+    ...speciesRows.filter((r) => !invBlockSet || r.blockId || r.published),
     ...blockPlots
       .filter((b) => !blocksWithSpecies.has(b.id))
       .map((b) => ({
@@ -3202,13 +3210,18 @@ export default function SharedPropertyMap({
   // loaded) — otherwise a hand-counted block would read as "—" forever.
   const manualById: Record<string, number> = {}
   for (const p of plots) if (p.manualCount != null) manualById[p.id] = p.manualCount
+  // A published bay listed in the inventory brings its own (published) count; it is never counted from the dots.
+  const publishedById: Record<string, number> = {}
+  for (const p of plots) if (p.bayRef && p.plantCount != null) publishedById[p.id] = p.plantCount
   const anyManual = (ids: string[]) => ids.some((id) => manualById[id] != null)
+  // A row can be totalled before the dots load when every plot in it has an entered or published count.
+  const countKnown = (ids: string[]) => ids.some((id) => manualById[id] != null || publishedById[id] != null)
   const allManual = (ids: string[]) => ids.length > 0 && ids.every((id) => manualById[id] != null)
-  const plotCount = (id: string) => manualById[id] ?? invCounts?.[id] ?? 0
+  const plotCount = (id: string) => manualById[id] ?? publishedById[id] ?? invCounts?.[id] ?? 0
 
   // Total plant count for a grouped row = sum of its plots' individual counts.
   const groupCount = (g: { plotIds: string[] }) =>
-    invCounts || anyManual(g.plotIds) ? g.plotIds.reduce((sum, id) => sum + plotCount(id), 0) : null
+    invCounts || countKnown(g.plotIds) ? g.plotIds.reduce((sum, id) => sum + plotCount(id), 0) : null
 
   // How a row's number was arrived at, for the CSV and the drawer's marker.
   const countSource = (ids: string[]): 'entered' | 'mixed' | 'detected' =>
@@ -3251,7 +3264,7 @@ export default function SharedPropertyMap({
   // Total count for a species+size rollup = sum across its per-block groups.
   const sizeGroupIds = (ss: { blocks: { plotIds: string[] }[] }) => ss.blocks.flatMap((b) => b.plotIds)
   const sizeGroupCount = (ss: { blocks: { plotIds: string[] }[] }) =>
-    invCounts || anyManual(sizeGroupIds(ss))
+    invCounts || countKnown(sizeGroupIds(ss))
       ? ss.blocks.reduce((sum, b) => sum + (groupCount(b) ?? 0), 0)
       : null
 
