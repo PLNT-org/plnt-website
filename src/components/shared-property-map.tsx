@@ -24,9 +24,13 @@ export interface PlotSize {
   width?: number | null
   height_from?: 'rim' | 'ground' | 'soil' | null
   plants?: number | null
+  // Trunk caliper in inches (always inches, whatever the file's unit), e.g. a species average for a tree block.
+  caliper_in?: number | null
+  // Replaces the default "Estimated from the imagery…" line when PLNT says where the numbers came from.
+  note?: string | null
 }
 export interface PlotSizeFile {
-  unit: string // 'in' or 'cm'
+  unit: string // 'in', 'cm' or 'ft' (feet are shown to one decimal, for trees)
   plots: Record<string, PlotSize>
 }
 
@@ -4578,10 +4582,11 @@ export default function SharedPropertyMap({
           </div>
           {(() => {
             const sz = plotSizes?.plots[selectedBay.id]
-            if (!sz || (sz.height == null && sz.width == null)) return null
+            if (!sz || (sz.height == null && sz.width == null && sz.caliper_in == null)) return null
             const u = plotSizes!.unit
-            // Whole units only; a measured size that rounds to nothing reads "under 1".
-            const whole = (v: number) => (Math.round(v) >= 1 ? `${Math.round(v)} ${u}` : `under 1 ${u}`)
+            // Whole units (feet to one decimal, for trees); a measured size that rounds to nothing reads "under 1".
+            const whole = (v: number) =>
+              u === 'ft' ? `${v.toFixed(1)} ft` : Math.round(v) >= 1 ? `${Math.round(v)} ${u}` : `under 1 ${u}`
             return (
               <div className="px-4 pt-2" data-testid="plot-size">
                 <div className="flex items-baseline gap-4 text-xs text-gray-800">
@@ -4595,8 +4600,14 @@ export default function SharedPropertyMap({
                       <span className="font-semibold tabular-nums">{whole(sz.width)}</span> avg width
                     </span>
                   )}
+                  {sz.caliper_in != null && (
+                    <span>
+                      <span className="font-semibold tabular-nums">{sz.caliper_in.toFixed(2)} in</span> avg caliper
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">
+                  {sz.note ? sz.note : <>
                   {sz.height != null
                     ? sz.height_from === 'ground'
                       ? 'Height from the ground, pot included. '
@@ -4605,6 +4616,7 @@ export default function SharedPropertyMap({
                         : 'Height above the pot rim. '
                     : ''}
                   Estimated from the imagery{sz.plants ? ` on ${sz.plants.toLocaleString()} plants` : ''}.
+                  </>}
                 </div>
               </div>
             )
