@@ -3268,20 +3268,59 @@ export default function SharedPropertyMap({
       ? ss.blocks.reduce((sum, b) => sum + (groupCount(b) ?? 0), 0)
       : null
 
+  // Average height / caliper for an inventory line, from the flight's plot size file. Shown only on a
+  // flight that lists its species bays (inventory_bays, e.g. tree blocks) and only when a line has one.
+  // A line over several plots averages them weighted by each plot's count.
+  const sizeAvg = (ids: string[], field: 'height' | 'caliper_in'): number | null => {
+    let sum = 0
+    let w = 0
+    for (const id of ids) {
+      const v = plotSizes?.plots[id]?.[field]
+      if (v == null) continue
+      const n = Math.max(1, plotCount(id))
+      sum += v * n
+      w += n
+    }
+    return w ? sum / w : null
+  }
+  const sizeUnit = plotSizes?.unit ?? 'in'
+  const fmtInvHeight = (v: number | null) =>
+    v == null ? null : sizeUnit === 'ft' ? `${v.toFixed(1)} ft` : `${Math.round(v)} ${sizeUnit}`
+  const fmtInvCaliper = (v: number | null) => (v == null ? null : `${v.toFixed(2)} in`)
+  const invIds = inventoryGroups.flatMap((g) => g.plotIds)
+  const showInvHeight = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.height != null)
+  const showInvCaliper = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.caliper_in != null)
+
   // Export the current location's species inventory (matches the drawer's columns).
   // "Count Source" travels with the number so a hand-entered figure is never
   // mistaken for one the survey measured once this leaves the app.
   const inventoryTable = () => {
-    const headers = ['Species', 'Size (gal)', 'Count', 'Count Source', 'Block', 'Planted Date', 'Ready Date']
-    const rows: (string | number)[][] = inventoryGroups.map((g) => [
-      g.species || '',
-      g.size != null ? g.size : '',
-      groupCount(g) ?? '',
-      groupCount(g) == null ? '' : countSource(g.plotIds),
-      g.block != null ? g.block : g.bay ? `Bay ${g.bay}` : '',
-      g.plantedDate ? fmtReadiness(g.plantedDate) : '',
-      g.readinessDate ? fmtReadiness(g.readinessDate) : '',
-    ])
+    const headers = [
+      'Species',
+      'Size (gal)',
+      'Count',
+      'Count Source',
+      ...(showInvHeight ? [`Avg Height (${sizeUnit})`] : []),
+      ...(showInvCaliper ? ['Avg Caliper (in)'] : []),
+      'Block',
+      'Planted Date',
+      'Ready Date',
+    ]
+    const rows: (string | number)[][] = inventoryGroups.map((g) => {
+      const h = sizeAvg(g.plotIds, 'height')
+      const c = sizeAvg(g.plotIds, 'caliper_in')
+      return [
+        g.species || '',
+        g.size != null ? g.size : '',
+        groupCount(g) ?? '',
+        groupCount(g) == null ? '' : countSource(g.plotIds),
+        ...(showInvHeight ? [h == null ? '' : sizeUnit === 'ft' ? Math.round(h * 10) / 10 : Math.round(h)] : []),
+        ...(showInvCaliper ? [c == null ? '' : Math.round(c * 100) / 100] : []),
+        g.block != null ? g.block : g.bay ? `Bay ${g.bay}` : '',
+        g.plantedDate ? fmtReadiness(g.plantedDate) : '',
+        g.readinessDate ? fmtReadiness(g.readinessDate) : '',
+      ]
+    })
     return { headers, rows }
   }
   const saveFile = (blob: Blob, ext: string) => {
@@ -5018,6 +5057,8 @@ export default function SharedPropertyMap({
                     <th className="text-left font-medium px-3 py-2">Species</th>
                     <th className="text-left font-medium px-3 py-2">Size</th>
                     <th className="text-right font-medium px-3 py-2">Count</th>
+                    {showInvHeight && <th className="text-right font-medium px-3 py-2">Avg Height</th>}
+                    {showInvCaliper && <th className="text-right font-medium px-3 py-2">Avg Caliper</th>}
                     <th className="text-left font-medium px-3 py-2">Planted Date</th>
                     <th className="text-left font-medium px-3 py-2">Ready Date</th>
                     <th className="px-3 py-2 w-14"></th>
@@ -5078,6 +5119,16 @@ export default function SharedPropertyMap({
                               )
                             })()}
                           </td>
+                          {showInvHeight && (
+                            <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                              {fmtInvHeight(sizeAvg(sizeGroupIds(ss), 'height')) ?? <span className="text-gray-300">—</span>}
+                            </td>
+                          )}
+                          {showInvCaliper && (
+                            <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                              {fmtInvCaliper(sizeAvg(sizeGroupIds(ss), 'caliper_in')) ?? <span className="text-gray-300">—</span>}
+                            </td>
+                          )}
                           <td className="px-3 py-2 text-gray-700">
                             {ss.plantedDate ? fmtReadiness(ss.plantedDate) : <span className="text-gray-300">—</span>}
                           </td>
@@ -5135,6 +5186,16 @@ export default function SharedPropertyMap({
                                   )
                                 })()}
                               </td>
+                              {showInvHeight && (
+                                <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
+                                  {fmtInvHeight(sizeAvg(g.plotIds, 'height')) ?? ''}
+                                </td>
+                              )}
+                              {showInvCaliper && (
+                                <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
+                                  {fmtInvCaliper(sizeAvg(g.plotIds, 'caliper_in')) ?? ''}
+                                </td>
+                              )}
                               <td className="px-3 py-1.5 text-xs text-gray-500">
                                 {g.plantedDate ? fmtReadiness(g.plantedDate) : ''}
                               </td>
