@@ -465,6 +465,13 @@ export default function SharedPropertyMap({
   const pointsLayerRef = useRef<L.LayerGroup | null>(null)
   const pointsCanvasRef = useRef<L.Canvas | null>(null)
   const pointsDataRef = useRef<[number, number][] | null>(null)
+  // What the built dot layer currently shows, so an edit touches one marker instead of rebuilding all:
+  // every detected dot's marker by ptKey, the viewer-added markers by edit id, and which detected
+  // dots are hidden by a 'remove' edit.
+  const baseMarkersRef = useRef<Map<string, L.CircleMarker>>(new Map())
+  const addMarkersRef = useRef<Map<string, L.CircleMarker>>(new Map())
+  const hiddenKeysRef = useRef<Set<string>>(new Set())
+  const makeAddDotRef = useRef<((lat: number, lng: number) => L.CircleMarker) | null>(null)
   // Flagged plants keyed by ptKey, loaded once from health.json when the flight has one.
   const healthDataRef = useRef<Map<string, HealthFlag> | null>(null)
 
@@ -494,6 +501,15 @@ export default function SharedPropertyMap({
   const [pointEdits, setPointEdits] = useState<PointEdit[]>([])
   const [editingCount, setEditingCount] = useState(false)
   const [savingPoint, setSavingPoint] = useState(false)
+  // Single-dot adds/removes are drawn at once and saved in the background; this counts saves in flight.
+  const [pendingSaves, setPendingSaves] = useState(0)
+  // A dot added a moment ago carries a temporary id until its save returns; this maps it to that save
+  // (which resolves to the real id, or null if it failed) so an undo can wait for it.
+  const tmpSavesRef = useRef(new Map<string, Promise<string | null>>())
+  const tmpSeqRef = useRef(0)
+  // Current edits for long-lived handlers (dot clicks, the layer builder) without re-binding them.
+  const pointEditsRef = useRef<PointEdit[]>([])
+  pointEditsRef.current = pointEdits
   // Refs so the long-lived map/marker click handlers always see current values
   // without being torn down and rebuilt on every edit.
   const editingCountRef = useRef(false)
@@ -1070,12 +1086,6 @@ export default function SharedPropertyMap({
     const wantPoints = !!visible['rgb'] && showPoints && !!rgbLayer?.pointsUrl
     let cancelled = false
 
-    // Merge viewer edits over the detected dots: drop removed ones, add new ones.
-    const removedKeys = new Set(
-      pointEdits.filter((e) => e.kind === 'remove').map((e) => ptKey(e.lat, e.lng))
-    )
-    const adds = pointEdits.filter((e) => e.kind === 'add')
-
     const ensure = async () => {
       const prev = pointsLayerRef.current
       if (!wantPoints) {
@@ -1121,26 +1131,47 @@ export default function SharedPropertyMap({
           skipNextMapClickRef.current = true
           deletePointRef.current(pt)
         }
-        const addDot = (lat: number, lng: number, addId?: string) => {
-          const health = !addId && showHealth ? healthDataRef.current?.get(ptKey(lat, lng)) : undefined
+        const makeDot = (lat: number, lng: number, added: boolean, style = dot0) => {
+          const health = !added && showHealth ? healthDataRef.current?.get(ptKey(lat, lng)) : undefined
           const m = L.circleMarker([lat, lng], {
             renderer,
-            ...dot0,
+            ...style,
             // viewer-added = amber, flagged = red (stressed) / orange (sparse), detected = green
-            fillColor: addId ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
+            fillColor: added ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
             color: '#ffffff',
             opacity: 1,
           })
           if (health) m.bindTooltip(healthLabel(health), { direction: 'top', offset: [0, -6] })
-          m.on('click', onDotClick({ lat, lng, addId }))
+          // A viewer-added dot is found again by position when clicked (its edit id changes once saved).
+          m.on('click', onDotClick({ lat, lng, addId: added ? 'add' : undefined }))
+          return m
+        }
+        // Merge the viewer's edits over the detected dots once, at build time; later edits are applied
+        // one marker at a time by the effect below.
+        const edits = pointEditsRef.current
+        const hidden = new Set(edits.filter((e) => e.kind === 'remove').map((e) => ptKey(e.lat, e.lng)))
+        const baseMarkers = new Map<string, L.CircleMarker>()
+        for (const [lat, lng] of pointsDataRef.current!) {
+          const key = ptKey(lat, lng)
+          const m = makeDot(lat, lng, false)
+          baseMarkers.set(key, m)
+          if (!hidden.has(key)) m.addTo(group)
+        }
+        const addMarkers = new Map<string, L.CircleMarker>()
+        for (const a of edits) {
+          if (a.kind !== 'add') continue
+          const m = makeDot(a.lat, a.lng, true)
+          addMarkers.set(a.id, m)
           m.addTo(group)
         }
-        for (const [lat, lng] of pointsDataRef.current!) {
-          if (removedKeys.has(ptKey(lat, lng))) continue
-          addDot(lat, lng)
-        }
-        for (const a of adds) addDot(a.lat, a.lng, a.id)
         if (cancelled) return
+        baseMarkersRef.current = baseMarkers
+        addMarkersRef.current = addMarkers
+        hiddenKeysRef.current = hidden
+        makeAddDotRef.current = (lat, lng) => {
+          const st = dotStyle(map.getZoom(), map.getCenter().lat)
+          return makeDot(lat, lng, true, { radius: st.radius, weight: st.weight, fillOpacity: st.fillOpacity })
+        }
         if (prev && map.hasLayer(prev)) map.removeLayer(prev)
         pointsLayerRef.current = group
         // Zoomed out too far for single plants: keep the group off the map (the
@@ -1158,7 +1189,56 @@ export default function SharedPropertyMap({
     return () => {
       cancelled = true
     }
-  }, [visible, showPoints, rgbLayer, pointEdits, showHealth])
+  }, [visible, showPoints, rgbLayer, showHealth])
+
+  // Apply edits to the built dot layer one marker at a time: hide/show detected dots and add/remove
+  // viewer-added ones, so a click redraws one dot rather than rebuilding tens of thousands.
+  useEffect(() => {
+    const group = pointsLayerRef.current
+    const makeAdd = makeAddDotRef.current
+    if (!group || !makeAdd) return
+    const wantHidden = new Set<string>()
+    const wantAdds = new Map<string, PointEdit>()
+    for (const e of pointEdits) {
+      if (e.kind === 'remove') wantHidden.add(ptKey(e.lat, e.lng))
+      else wantAdds.set(e.id, e)
+    }
+    const hidden = hiddenKeysRef.current
+    const base = baseMarkersRef.current
+    const map = mapRef.current
+    for (const key of Array.from(hidden)) {
+      if (wantHidden.has(key)) continue
+      const m = base.get(key)
+      if (m) {
+        // It missed any zoom restyle while hidden.
+        if (map) {
+          const st = dotStyle(map.getZoom(), map.getCenter().lat)
+          m.setRadius(st.radius)
+          m.setStyle({ weight: st.weight, fillOpacity: st.fillOpacity })
+        }
+        group.addLayer(m)
+      }
+      hidden.delete(key)
+    }
+    for (const key of Array.from(wantHidden)) {
+      if (hidden.has(key)) continue
+      const m = base.get(key)
+      if (m) group.removeLayer(m)
+      hidden.add(key)
+    }
+    const adds = addMarkersRef.current
+    for (const [id, m] of Array.from(adds)) {
+      if (wantAdds.has(id)) continue
+      group.removeLayer(m)
+      adds.delete(id)
+    }
+    for (const [id, e] of Array.from(wantAdds)) {
+      if (adds.has(id)) continue
+      const m = makeAdd(e.lat, e.lng)
+      group.addLayer(m)
+      adds.set(id, m)
+    }
+  }, [pointEdits])
 
   // Resize the plant dots as the map zooms (see dotStyle). Only acts when the
   // size actually changes, and restyles the whole canvas group in one pass.
@@ -1194,7 +1274,7 @@ export default function SharedPropertyMap({
     return () => {
       map.off('zoomend', apply)
     }
-  }, [visible, showPoints, rgbLayer, pointEdits])
+  }, [visible, showPoints, rgbLayer])
 
   // ---- Field mode ----------------------------------------------------------
 
@@ -1709,70 +1789,114 @@ export default function SharedPropertyMap({
   }, [gps, activeTarget, fieldOpen, fieldFull])
 
   // ---- Count-correction handlers ----
+  // Single-dot edits are optimistic: the dot changes on screen at once (a temporary edit), the save
+  // runs in the background, and a failed save puts the dot back with a short message.
+  const kParam = data.accessToken ? encodeURIComponent(data.accessToken) : ''
+  const saveFailed = useCallback(() => setEraseError('Could not save that change, so it was undone. Please try again.'), [])
+
   // Add a plant the model missed at the clicked location.
   const addPoint = useCallback(
-    async (latlng: L.LatLng) => {
-      if (!data.accessToken || savingPoint) return
+    (latlng: L.LatLng) => {
+      if (!data.accessToken) return
       const lat = Math.round(latlng.lat * 1e6) / 1e6
       const lng = Math.round(latlng.lng * 1e6) / 1e6
-      setSavingPoint(true)
-      try {
-        const res = await fetch(`/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'add', lat, lng, email: viewerEmail }),
-        })
-        const body = await res.json()
-        if (res.ok && body.edit) {
-          setPointEdits((p) => (p.some((e) => e.id === body.edit.id) ? p : [...p, body.edit]))
+      const tmpId = `tmp-${++tmpSeqRef.current}`
+      setEraseError('')
+      setPointEdits((p) => [...p, { id: tmpId, kind: 'add', lat, lng }])
+      setPendingSaves((n) => n + 1)
+      const save = (async (): Promise<string | null> => {
+        try {
+          const res = await fetch(`/api/share/${token}/points?k=${kParam}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'add', lat, lng, email: viewerEmail }),
+          })
+          const body = await res.json().catch(() => null)
+          if (!res.ok || !body?.edit) throw new Error('add failed')
+          // Swap in the saved edit (a no-op if the viewer already undid this dot).
+          setPointEdits((p) => p.map((e) => (e.id === tmpId ? body.edit : e)))
+          return body.edit.id as string
+        } catch {
+          setPointEdits((p) => p.filter((e) => e.id !== tmpId))
+          saveFailed()
+          return null
+        } finally {
+          setPendingSaves((n) => n - 1)
+          // Keep the entry briefly so an undo racing the save can still find it.
+          setTimeout(() => tmpSavesRef.current.delete(tmpId), 60_000)
         }
-      } catch {
-        /* leave the count as-is on failure */
-      } finally {
-        setSavingPoint(false)
-      }
+      })()
+      tmpSavesRef.current.set(tmpId, save)
     },
-    [data.accessToken, token, flightKey, viewerEmail, savingPoint]
+    [data.accessToken, kParam, token, flightKey, viewerEmail, saveFailed]
   )
 
-  // Remove a dot: undo a prior add (delete its edit), or hide a detected dot
+  // The saved id for an edit id that may still be temporary (null if its save failed).
+  const savedId = useCallback(async (id: string) => (id.startsWith('tmp-') ? (await tmpSavesRef.current.get(id)) ?? null : id), [])
+
+  // Remove a dot: undo a viewer-added plant (delete its edit), or hide a detected dot
   // (record a 'remove' correction).
   const deletePoint = useCallback(
-    async (pt: { lat: number; lng: number; addId?: string }) => {
+    (pt: { lat: number; lng: number; addId?: string }) => {
       if (!data.accessToken) return
-      setSavingPoint(true)
-      try {
-        if (pt.addId) {
-          const res = await fetch(
-            `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&id=${encodeURIComponent(pt.addId)}`,
-            { method: 'DELETE' }
-          )
-          if (res.ok) setPointEdits((p) => p.filter((e) => e.id !== pt.addId))
-        } else {
-          const res = await fetch(`/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}`, {
+      const key = ptKey(pt.lat, pt.lng)
+      setEraseError('')
+      if (pt.addId) {
+        // Found by position: an added dot's id changes from temporary to saved under it.
+        const edit = pointEditsRef.current.find((e) => e.kind === 'add' && ptKey(e.lat, e.lng) === key)
+        if (!edit) return
+        setPointEdits((p) => p.filter((e) => e.id !== edit.id))
+        setPendingSaves((n) => n + 1)
+        void (async () => {
+          try {
+            const id = await savedId(edit.id)
+            if (!id) return // its add never saved, so there is nothing to delete
+            const res = await fetch(`/api/share/${token}/points?k=${kParam}&id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+            if (!res.ok) throw new Error('undo failed')
+          } catch {
+            setPointEdits((p) => (p.some((e) => e.id === edit.id) ? p : [...p, edit]))
+            saveFailed()
+          } finally {
+            setPendingSaves((n) => n - 1)
+          }
+        })()
+        return
+      }
+      if (pointEditsRef.current.some((e) => e.kind === 'remove' && ptKey(e.lat, e.lng) === key)) return
+      const tmpId = `tmp-${++tmpSeqRef.current}`
+      setPointEdits((p) => [...p, { id: tmpId, kind: 'remove', lat: pt.lat, lng: pt.lng }])
+      setPendingSaves((n) => n + 1)
+      void (async () => {
+        try {
+          const res = await fetch(`/api/share/${token}/points?k=${kParam}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'remove', lat: pt.lat, lng: pt.lng, email: viewerEmail }),
           })
-          const body = await res.json()
-          if (res.ok && body.edit) {
-            setPointEdits((p) => (p.some((e) => e.id === body.edit.id) ? p : [...p, body.edit]))
-          }
+          const body = await res.json().catch(() => null)
+          if (!res.ok || !body?.edit) throw new Error('remove failed')
+          setPointEdits((p) => {
+            // The server returns the existing edit if this dot was already removed elsewhere.
+            const rest = p.filter((e) => e.id !== tmpId && e.id !== body.edit.id)
+            return [...rest, body.edit]
+          })
+        } catch {
+          setPointEdits((p) => p.filter((e) => e.id !== tmpId))
+          saveFailed()
+        } finally {
+          setPendingSaves((n) => n - 1)
         }
-      } catch {
-        /* leave the count as-is on failure */
-      } finally {
-        setSavingPoint(false)
-      }
+      })()
     },
-    [data.accessToken, token, flightKey, viewerEmail]
+    [data.accessToken, kParam, token, flightKey, viewerEmail, savedId, saveFailed]
   )
 
-  // Clear every correction on this flight, back to the raw detection count.
   const resetPointEdits = useCallback(async () => {
     if (!data.accessToken || pointEdits.length === 0) return
     setSavingPoint(true)
     try {
+      // Let single-dot saves land first, so none of them reappears after the reset.
+      await Promise.all(Array.from(tmpSavesRef.current.values()))
       const res = await fetch(
         `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&flight=${encodeURIComponent(flightKey ?? '')}&all=1`,
         { method: 'DELETE' }
@@ -1858,10 +1982,14 @@ export default function SharedPropertyMap({
     setEraseError('')
     try {
       if (areaSel.addIds.length > 0) {
+        // Dots added a moment ago may still carry a temporary id: wait for their saves.
+        const ids = (await Promise.all(areaSel.addIds.map((id) => savedId(id)))).filter((id): id is string => !!id)
+        const tmpGone = new Set(areaSel.addIds.filter((id) => id.startsWith('tmp-')))
+        if (tmpGone.size) setPointEdits((p) => p.filter((e) => !tmpGone.has(e.id)))
         const CHUNK = 200
         const done: string[] = []
-        for (let i = 0; i < areaSel.addIds.length; i += CHUNK) {
-          const slice = areaSel.addIds.slice(i, i + CHUNK)
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          const slice = ids.slice(i, i + CHUNK)
           const res = await fetch(
             `/api/share/${token}/points?k=${k}&ids=${encodeURIComponent(slice.join(','))}`,
             { method: 'DELETE' }
@@ -1908,7 +2036,7 @@ export default function SharedPropertyMap({
     } finally {
       setErasing(false)
     }
-  }, [areaSel, data.accessToken, token, flightKey, viewerEmail, clearEraseGeometry])
+  }, [areaSel, data.accessToken, token, flightKey, viewerEmail, clearEraseGeometry, savedId])
 
   // Drag a box / click out a lasso while an area tool is picked. Skipped while a
   // selection is awaiting confirmation, so the shape on screen can't drift.
@@ -3763,7 +3891,7 @@ export default function SharedPropertyMap({
                                   <span className="font-medium text-red-600">remove</span> everything inside.
                                 </>
                               )}
-                              {savingPoint && <span className="text-gray-400"> · saving…</span>}
+                              {(savingPoint || pendingSaves > 0) && <span className="text-gray-400"> · saving…</span>}
                             </p>
                             {eraseTool === 'lasso' && lassoVerts > 0 && (
                               <div className="mt-1 flex gap-1">
