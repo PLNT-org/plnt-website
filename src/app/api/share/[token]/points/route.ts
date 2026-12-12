@@ -22,6 +22,7 @@ function shareIdFromRequest(request: NextRequest): string | null {
 // Match the 6-decimal rounding publish-survey uses when it writes points.json,
 // so a 'remove' edit lines up exactly with the detected dot it hides.
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6
+const round8 = (n: number) => Math.round(n * 1e8) / 1e8
 
 function toClientEdit(row: any) {
   return { id: row.id, kind: row.kind, lat: row.lat, lng: row.lng }
@@ -99,8 +100,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'lat and lng are required numbers.' }, { status: 400 })
   }
   const flightKey = typeof body.flightKey === 'string' ? body.flightKey : ''
-  const lat = round6(body.lat)
-  const lng = round6(body.lng)
+  // Adds keep the click's position (8 decimals, about 1 mm); removes match a detected dot, which
+  // the points file stores at 6 decimals.
+  const lat = kind === 'add' ? round8(body.lat) : round6(body.lat)
+  const lng = kind === 'add' ? round8(body.lng) : round6(body.lng)
   const email =
     typeof body.email === 'string' && body.email.includes('@') ? body.email.trim().toLowerCase() : null
 

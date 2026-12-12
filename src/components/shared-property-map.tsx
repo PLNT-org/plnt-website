@@ -1803,8 +1803,10 @@ export default function SharedPropertyMap({
   const addPoint = useCallback(
     (latlng: L.LatLng) => {
       if (!data.accessToken) return
-      const lat = Math.round(latlng.lat * 1e6) / 1e6
-      const lng = Math.round(latlng.lng * 1e6) / 1e6
+      // Keep the click where it was: 8 decimals is about 1 mm. (6 decimals moved a dot up to
+      // ~5 cm, several screen pixels at the deepest zoom.)
+      const lat = Math.round(latlng.lat * 1e8) / 1e8
+      const lng = Math.round(latlng.lng * 1e8) / 1e8
       const tmpId = `tmp-${++tmpSeqRef.current}`
       setEraseError('')
       setPointEdits((p) => [...p, { id: tmpId, kind: 'add', lat, lng }])
@@ -1848,7 +1850,9 @@ export default function SharedPropertyMap({
       setEraseError('')
       if (pt.addId) {
         // Found by position: an added dot's id changes from temporary to saved under it.
-        const edit = pointEditsRef.current.find((e) => e.kind === 'add' && ptKey(e.lat, e.lng) === key)
+        const adds = pointEditsRef.current.filter((e) => e.kind === 'add')
+        const edit =
+          adds.find((e) => e.lat === pt.lat && e.lng === pt.lng) ?? adds.find((e) => ptKey(e.lat, e.lng) === key)
         if (!edit) return
         setPointEdits((p) => p.filter((e) => e.id !== edit.id))
         setPendingSaves((n) => n + 1)
