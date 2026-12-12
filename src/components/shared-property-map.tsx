@@ -411,6 +411,14 @@ function dotStyle(zoom: number, lat: number): { radius: number; weight: number; 
   return { radius, weight: radius >= 2.5 ? 1 : 0, fillOpacity: px >= 2 ? 1 : px >= 1 ? 0.6 : 0.35, hidden: px < 0.5 }
 }
 
+// How far from a dot a click in the add/remove click tool still removes that dot, in screen pixels:
+// about 8 cm on the ground (so you needn't land on a 3 px dot), at least 3 px outside the dot, and at
+// most 12 px so adds between closely spaced plants still work.
+function deleteRadiusPx(zoom: number, lat: number): number {
+  const metresPerPx = (156543.03 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom
+  return Math.max(dotStyle(zoom, lat).radius + 3, Math.min(12, 0.08 / metresPerPx))
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
@@ -2270,6 +2278,34 @@ export default function SharedPropertyMap({
     }
   }, [data.accessToken, token, flightKey])
 
+  // The visible dot (detected or viewer-added) nearest a click, if within the delete radius.
+  const nearestDot = useCallback((map: L.Map, at: L.LatLng): { lat: number; lng: number; addId?: string } | null => {
+    const group = pointsLayerRef.current
+    if (!group || !map.hasLayer(group)) return null
+    const R = deleteRadiusPx(map.getZoom(), at.lat)
+    const p = map.latLngToContainerPoint(at)
+    const a = map.containerPointToLatLng([p.x - R, p.y - R])
+    const b = map.containerPointToLatLng([p.x + R, p.y + R])
+    const latLo = Math.min(a.lat, b.lat), latHi = Math.max(a.lat, b.lat)
+    const lngLo = Math.min(a.lng, b.lng), lngHi = Math.max(a.lng, b.lng)
+    let best: { lat: number; lng: number; addId?: string } | null = null
+    let bestD = R
+    const consider = (ll: L.LatLng, added: boolean) => {
+      if (ll.lat < latLo || ll.lat > latHi || ll.lng < lngLo || ll.lng > lngHi) return
+      const d = map.latLngToContainerPoint(ll).distanceTo(p)
+      if (d <= bestD) {
+        bestD = d
+        best = { lat: ll.lat, lng: ll.lng, addId: added ? 'add' : undefined }
+      }
+    }
+    const hidden = hiddenKeysRef.current
+    baseMarkersRef.current.forEach((m, key) => {
+      if (!hidden.has(key)) consider(m.getLatLng(), false)
+    })
+    addMarkersRef.current.forEach((m) => consider(m.getLatLng(), true))
+    return best
+  }, [])
+
   // While editing with the click tool, a map click (not on a dot) adds a plant
   // there. The area tools take over the map's clicks when one is picked.
   useEffect(() => {
@@ -2280,7 +2316,10 @@ export default function SharedPropertyMap({
         skipNextMapClickRef.current = false
         return
       }
-      addPointRef.current(e.latlng)
+      // A click that just misses a dot removes that dot rather than adding a second plant beside it.
+      const near = nearestDot(map, e.latlng)
+      if (near) deletePointRef.current(near)
+      else addPointRef.current(e.latlng)
     }
     map.on('click', onClick)
     const el = map.getContainer()
@@ -2289,7 +2328,7 @@ export default function SharedPropertyMap({
       map.off('click', onClick)
       el.style.cursor = ''
     }
-  }, [editingCount, eraseTool])
+  }, [editingCount, eraseTool, nearestDot])
 
   // Load any previously-saved plots for this share once we have an access token.
   useEffect(() => {
