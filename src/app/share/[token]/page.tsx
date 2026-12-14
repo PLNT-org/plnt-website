@@ -94,14 +94,22 @@ export default function SharePage() {
       <div className="fixed inset-0 flex flex-col">
         <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 py-2.5 bg-[#0f2e1d] text-white shrink-0 border-b border-black/20">
           {/* Left: location title + client (where the logo used to be) */}
-          <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-semibold leading-tight truncate">{data.title}</h1>
-            {(selectedFlight?.site_label || data.client_name) && (
-              <p className="text-[11px] sm:text-xs text-green-200/80 truncate">
-                {selectedFlight?.site_label || data.client_name}
-              </p>
-            )}
-          </div>
+          {/* A share titled just "Reports" (several sites or reports under one client) shows the client
+              alone, in bold; the dropdown on the right still carries the "Reports" label. */}
+          {data.title?.trim().toLowerCase() === 'reports' && !selectedFlight?.site_label && data.client_name ? (
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-bold leading-tight truncate text-white">{data.client_name}</h1>
+            </div>
+          ) : (
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-semibold leading-tight truncate">{data.title}</h1>
+              {(selectedFlight?.site_label || data.client_name) && (
+                <p className="text-[11px] sm:text-xs text-green-200/80 truncate">
+                  {selectedFlight?.site_label || data.client_name}
+                </p>
+              )}
+            </div>
+          )}
           {/* Center: brand */}
           <Image
             src="/images/plnt-logo-darkbg.svg"
