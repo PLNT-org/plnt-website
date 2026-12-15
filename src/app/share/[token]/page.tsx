@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Loader2, Lock } from 'lucide-react'
 import type { SharedPropertyData } from '@/components/shared-property-map'
+import ReviewCountBar from '@/components/review-count-bar'
+import { reviewFlightKey, type ReviewCount } from '@/lib/share/review-count'
 
 const SharedPropertyMap = dynamic(() => import('@/components/shared-property-map'), {
   ssr: false,
@@ -38,10 +40,15 @@ export default function SharePage() {
   const [currentToken, setCurrentToken] = useState<string>(urlToken as string)
   // Which flight (date) within the current location is selected.
   const [selectedFlightKey, setSelectedFlightKey] = useState<string>('')
+  // Staff sign-in: set while we wait for the code emailed to a PLNT address.
+  const [challenge, setChallenge] = useState('')
+  const [code, setCode] = useState('')
+  // Staff: the unpublished count on the map instead of the published one.
+  const [review, setReview] = useState<ReviewCount | null>(null)
 
   // Open a location: redeem its email gate and load its layers. The same email
   // is authorized for every location in the dropdown, so this passes for each.
-  const loadShare = async (tok: string, opts: { switching?: boolean; flightKey?: string } = {}) => {
+  const loadShare = async (tok: string, opts: { switching?: boolean; flightKey?: string; code?: string } = {}) => {
     if (!email.trim()) return
     opts.switching ? setSwitching(true) : setLoading(true)
     setError('')
@@ -49,14 +56,28 @@ export default function SharePage() {
       const res = await fetch(`/api/share/${tok}/access`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: email.trim(), ...(opts.code ? { code: opts.code, challenge } : {}) }),
       })
       const body = await res.json()
+      if (body.codeRequired) {
+        // A staff address: a fresh challenge means a code was just emailed; none means the code was wrong.
+        if (body.challenge) {
+          setChallenge(body.challenge)
+          setCode('')
+        }
+        setData(null)
+        setCurrentToken(tok)
+        setError(body.error || '')
+        return
+      }
       if (!res.ok) {
         setError(body.error || 'Unable to open this survey.')
         return
       }
       setData(body)
+      setChallenge('')
+      setCode('')
+      setReview(null)
       setCurrentToken(tok)
       setSelectedFlightKey(opts.flightKey ?? body.flights?.[0]?.key ?? '')
     } catch {
@@ -70,14 +91,21 @@ export default function SharePage() {
   // Pick a parcel + date from its dropdown. Same parcel = swap date; different
   // parcel = load it (and jump straight to the chosen date).
   const pickFlight = (tok: string, flightKey: string) => {
-    if (tok === currentToken) setSelectedFlightKey(flightKey)
-    else loadShare(tok, { switching: true, flightKey })
+    if (tok === currentToken) {
+      setSelectedFlightKey(flightKey)
+      setReview(null)
+    } else loadShare(tok, { switching: true, flightKey })
   }
 
   // A shared bay link carries its flight (?flight=<key>); open that date when it is on this share.
   const submit = () => {
     const f = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('flight') : null
     loadShare(urlToken as string, f ? { flightKey: f } : {})
+  }
+  const submitCode = () => {
+    if (!code.trim()) return
+    const f = new URLSearchParams(window.location.search).get('flight')
+    loadShare(currentToken, { code: code.trim(), ...(f && currentToken === urlToken ? { flightKey: f } : {}) })
   }
 
   if (data) {
@@ -88,7 +116,15 @@ export default function SharePage() {
       ? {
           ...data,
           bounds: selectedFlight.bounds,
-          layers: selectedFlight.layers,
+          // A review count takes the published one's place on the imagery (without its health flags).
+          layers: review
+            ? selectedFlight.layers.map((l) =>
+                l.type === 'rgb'
+                  ? { ...l, pointsUrl: review.pointsUrl, plant_count: review.plantCount, healthUrl: undefined }
+                  : l
+              )
+            : selectedFlight.layers,
+          countFlightKey: review ? reviewFlightKey(selectedFlight.key, review.id) : undefined,
           // A multi-site share: only this site's plots belong on its map and inventory.
           plotsInBoundsOnly: !!selectedFlight.site_label,
         }
@@ -158,9 +194,19 @@ export default function SharePage() {
             })}
           </div>
         </header>
+        {data.viewerIsStaff && data.accessToken && data.editToken && selectedFlight && (
+          <ReviewCountBar
+            token={currentToken}
+            accessToken={data.accessToken}
+            editToken={data.editToken}
+            flightKey={selectedFlight.key}
+            selected={review}
+            onSelect={setReview}
+          />
+        )}
         <div className="flex-1 relative">
           <SharedPropertyMap
-            key={`${currentToken}:${selectedFlight?.key ?? ''}`}
+            key={`${currentToken}:${selectedFlight?.key ?? ''}:${review?.id ?? ''}`}
             data={mapData}
             token={currentToken}
             viewerEmail={email.trim().toLowerCase()}
@@ -194,16 +240,46 @@ export default function SharePage() {
           type="email"
           placeholder="you@example.com"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => {
+            setEmail(e.target.value)
+            setChallenge('')
+            setError('')
+          }}
           onKeyDown={(e) => e.key === 'Enter' && submit()}
           autoFocus
         />
 
+        {challenge && (
+          <div className="mt-4">
+            <label htmlFor="staff-code" className="block text-sm font-medium text-gray-700 mb-1.5">
+              Sign-in code
+            </label>
+            <Input
+              id="staff-code"
+              placeholder="XXXX-XXXX"
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && submitCode()}
+              className="uppercase tracking-widest"
+              autoFocus
+            />
+            <p className="text-xs text-gray-500 mt-1.5">
+              PLNT addresses need a code. We emailed one to {email.trim()}; it works for 10 minutes.{' '}
+              <button type="button" onClick={() => loadShare(currentToken)} disabled={loading} className="underline">
+                Send a new code
+              </button>
+            </p>
+          </div>
+        )}
+
         {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
 
         <Button
-          onClick={submit}
-          disabled={loading || !email.trim()}
+          onClick={challenge ? submitCode : submit}
+          disabled={loading || !email.trim() || (!!challenge && !code.trim())}
           className="w-full mt-4 bg-green-600 hover:bg-green-700"
         >
           {loading ? (

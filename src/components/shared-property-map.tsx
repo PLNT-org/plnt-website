@@ -253,6 +253,8 @@ export interface SharedPropertyData {
   tourUrl?: string
   // Multi-site share: drop saved plots that lie outside this flight's bounds.
   plotsInBoundsOnly?: boolean
+  // Set while staff look at an unpublished review count: the flight key its dot edits are saved under.
+  countFlightKey?: string
 }
 
 const MAX_NATIVE_ZOOM = 22 // matches the gdal2tiles pyramid; Leaflet upscales beyond
@@ -1093,6 +1095,8 @@ export default function SharedPropertyMap({
   const effectiveCount = baseCount + addCount - removeCount
   const hasEdits = pointEdits.length > 0
   const isStaff = !!data.viewerIsStaff && !!data.editToken
+  // Looking at an unpublished review count: its dots, its own edits, and bay counts taken from its dots.
+  const reviewing = !!data.countFlightKey
   const canEditCount = isStaff && !!rgbLayer?.pointsUrl && !!data.accessToken
   const showCount = !!visible['rgb'] && (typeof rgbLayer?.plant_count === 'number' || hasEdits)
 
@@ -1810,6 +1814,8 @@ export default function SharedPropertyMap({
   // ---- Count-correction handlers ----
   // Single-dot edits are optimistic: the dot changes on screen at once (a temporary edit), the save
   // runs in the background, and a failed save puts the dot back with a short message.
+  // Dot edits belong to the count on screen: the published one, or the review count being looked at.
+  const countKey = data.countFlightKey ?? flightKey ?? ''
   const kParam = data.accessToken ? encodeURIComponent(data.accessToken) : ''
   // Staff edit token, appended to every request that changes the count.
   const eQ = data.editToken ? `&e=${encodeURIComponent(data.editToken)}` : ''
@@ -1832,7 +1838,7 @@ export default function SharedPropertyMap({
           const res = await fetch(`/api/share/${token}/points?k=${kParam}${eQ}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'add', lat, lng, email: viewerEmail }),
+            body: JSON.stringify({ flightKey: countKey, kind: 'add', lat, lng, email: viewerEmail }),
           })
           const body = await res.json().catch(() => null)
           if (!res.ok || !body?.edit) throw new Error('add failed')
@@ -1851,7 +1857,7 @@ export default function SharedPropertyMap({
       })()
       tmpSavesRef.current.set(tmpId, save)
     },
-    [data.accessToken, kParam, token, flightKey, viewerEmail, saveFailed]
+    [data.accessToken, kParam, token, countKey, viewerEmail, saveFailed]
   )
 
   // The saved id for an edit id that may still be temporary (null if its save failed).
@@ -1896,7 +1902,7 @@ export default function SharedPropertyMap({
           const res = await fetch(`/api/share/${token}/points?k=${kParam}${eQ}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'remove', lat: pt.lat, lng: pt.lng, email: viewerEmail }),
+            body: JSON.stringify({ flightKey: countKey, kind: 'remove', lat: pt.lat, lng: pt.lng, email: viewerEmail }),
           })
           const body = await res.json().catch(() => null)
           if (!res.ok || !body?.edit) throw new Error('remove failed')
@@ -1913,7 +1919,7 @@ export default function SharedPropertyMap({
         }
       })()
     },
-    [data.accessToken, kParam, token, flightKey, viewerEmail, savedId, saveFailed]
+    [data.accessToken, kParam, token, countKey, viewerEmail, savedId, saveFailed]
   )
 
   const resetPointEdits = useCallback(async () => {
@@ -1923,7 +1929,7 @@ export default function SharedPropertyMap({
       // Let single-dot saves land first, so none of them reappears after the reset.
       await Promise.all(Array.from(tmpSavesRef.current.values()))
       const res = await fetch(
-        `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&flight=${encodeURIComponent(flightKey ?? '')}&all=1${eQ}`,
+        `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&flight=${encodeURIComponent(countKey)}&all=1${eQ}`,
         { method: 'DELETE' }
       )
       if (res.ok) setPointEdits([])
@@ -1932,7 +1938,7 @@ export default function SharedPropertyMap({
     } finally {
       setSavingPoint(false)
     }
-  }, [data.accessToken, token, flightKey, pointEdits.length])
+  }, [data.accessToken, token, countKey, pointEdits.length])
 
   // ---- Area erase: select many plants at once, then remove them in one go ----
 
@@ -2033,7 +2039,7 @@ export default function SharedPropertyMap({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              flightKey: flightKey ?? '',
+              flightKey: countKey,
               kind: 'remove',
               points: areaSel.detected.slice(i, i + CHUNK),
               email: viewerEmail,
@@ -2061,7 +2067,7 @@ export default function SharedPropertyMap({
     } finally {
       setErasing(false)
     }
-  }, [areaSel, data.accessToken, token, flightKey, viewerEmail, clearEraseGeometry, savedId])
+  }, [areaSel, data.accessToken, token, countKey, viewerEmail, clearEraseGeometry, savedId])
 
   // Drag a box / click out a lasso while an area tool is picked. Skipped while a
   // selection is awaiting confirmation, so the shape on screen can't drift.
@@ -2272,7 +2278,7 @@ export default function SharedPropertyMap({
     ;(async () => {
       try {
         const res = await fetch(
-          `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken!)}&flight=${encodeURIComponent(flightKey ?? '')}`
+          `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken!)}&flight=${encodeURIComponent(countKey)}${eQ}`
         )
         if (!res.ok) return
         const body = await res.json()
@@ -2284,7 +2290,7 @@ export default function SharedPropertyMap({
     return () => {
       cancelled = true
     }
-  }, [data.accessToken, token, flightKey])
+  }, [data.accessToken, token, countKey, eQ])
 
   // The visible dot (detected or viewer-added) nearest a click, if within the delete radius.
   const nearestDot = useCallback((map: L.Map, at: L.LatLng): { lat: number; lng: number; addId?: string } | null => {
@@ -2415,7 +2421,8 @@ export default function SharedPropertyMap({
     return n
   }
   const showMethodNotes = !!viewerEmail && METHOD_NOTE_VIEWERS.includes(viewerEmail.trim().toLowerCase())
-  const bayCount = (p: SharePlot) => p.manualCount ?? p.plantCount ?? (p.bayRef ? null : dotsInPlot(p))
+  const publishedBayCount = (p: SharePlot) => p.manualCount ?? p.plantCount ?? (p.bayRef ? null : dotsInPlot(p))
+  const bayCount = (p: SharePlot) => (reviewing ? dotsInPlot(p) : publishedBayCount(p))
   // Health flags inside the selected bay (viewer-removed dots excluded), with a count per reason for the card.
   const bayHealth = useMemo(() => {
     if (!healthRows || !selectedBay) return null
@@ -4755,7 +4762,9 @@ export default function SharedPropertyMap({
               {
                 label: u === 'ft' ? 'Trees' : 'Plants',
                 value: n != null ? n.toLocaleString() : '—',
-                sub: selectedBay.manualCount != null ? 'entered by hand' : 'counted',
+                sub: reviewing
+                  ? `published ${publishedBayCount(selectedBay)?.toLocaleString() ?? '—'}`
+                  : selectedBay.manualCount != null ? 'entered by hand' : 'counted',
               },
             ]
             if (sz?.height != null) tiles.push({ label: 'Avg height', value: whole(sz.height), sub: read })
@@ -4867,6 +4876,8 @@ export default function SharedPropertyMap({
               )}
             </div>
           )}
+          {/* Confirm / correct change the published count, so they are off during a review. */}
+          {!reviewing && (
           <div className="flex gap-2 px-4 mt-3">
             {correctDraft == null ? (
               <>
@@ -4907,6 +4918,7 @@ export default function SharedPropertyMap({
               </div>
             )}
           </div>
+          )}
           {selectedBay.bayRef &&
             (bayEdit?.id === selectedBay.id ? (
               <div className="px-4 mt-2 flex flex-col gap-2" data-testid="bay-edit-form">
@@ -5114,7 +5126,8 @@ export default function SharedPropertyMap({
       )}
 
       {/* Inventory drawer — collapsed trigger (bottom-right) */}
-      {!invOpen && !fieldOpen && (
+      {/* The inventory lists published counts, so it stays out of a review. */}
+      {!invOpen && !fieldOpen && !reviewing && (
         <button
           onClick={() => setInvOpen(true)}
           data-tour="inventory-button"
