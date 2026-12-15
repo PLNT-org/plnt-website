@@ -10,7 +10,7 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 )
 
-const LAYERS = new Set(['rgb', 'ndvi', 'chm'])
+const LAYERS = new Set(['rgb', 'ndvi', 'ndre', 'chm'])
 
 // Gated tile proxy: streams a private XYZ tile only when the request carries a
 // valid access token (minted after the email gate). The token tells us which

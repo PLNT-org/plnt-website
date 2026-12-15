@@ -9,7 +9,7 @@ import { Slider } from '@/components/ui/slider'
 import { SPECIES_LIST } from '@/lib/species-list'
 import JSZip from 'jszip'
 
-export type LayerType = 'rgb' | 'ndvi' | 'chm'
+export type LayerType = 'rgb' | 'ndvi' | 'ndre' | 'chm'
 
 interface GeoJSONPolygon {
   type: 'Polygon'
@@ -231,6 +231,7 @@ export interface ShareFlight {
   site_label?: string | null // multi-site share: shown under the title while this flight is open
   bounds: { north: number; south: number; east: number; west: number }
   layers: ShareLayer[]
+  reports?: { title: string; url: string }[] // documents for this flight (signed URLs), opened from the header
 }
 
 export interface SharedPropertyData {
@@ -283,7 +284,7 @@ const ERASE_TOOLS: { key: EraseTool; label: string; title: string; Icon: typeof 
   { key: 'lasso', label: 'Lasso', title: 'Draw a polygon to remove every plant inside', Icon: Lasso },
 ]
 
-// ColorBrewer RdYlGn (red = low/stressed, green = high/healthy) for NDVI.
+// ColorBrewer RdYlGn (red = low/stressed, green = high/healthy) for NDVI and NDRE.
 const RDYLGN: number[][] = [
   [165, 0, 38], [215, 48, 39], [244, 109, 67], [253, 174, 97], [254, 224, 139],
   [255, 255, 191], [217, 239, 139], [166, 217, 106], [102, 189, 99], [26, 152, 80], [0, 104, 55],
@@ -296,10 +297,11 @@ const TERRAIN: number[][] = [
 const LAYER_META: Record<LayerType, { label: string; ramp?: number[][]; unit?: string; defaultMin: number; defaultMax: number }> = {
   rgb: { label: 'RGB Orthophoto', defaultMin: 0, defaultMax: 0 },
   ndvi: { label: 'NDVI · Plant Health', ramp: RDYLGN, defaultMin: -0.1, defaultMax: 0.9 },
+  ndre: { label: 'NDRE · Plant Health', ramp: RDYLGN, defaultMin: 0, defaultMax: 0.45 },
   chm: { label: 'Canopy Height', ramp: TERRAIN, unit: 'm', defaultMin: 0, defaultMax: 5 },
 }
 
-const Z_INDEX: Record<LayerType, number> = { rgb: 400, ndvi: 410, chm: 420 }
+const Z_INDEX: Record<LayerType, number> = { rgb: 400, ndvi: 410, ndre: 415, chm: 420 }
 
 function interpolateRamp(stops: number[][], t: number): [number, number, number] {
   const tt = Math.max(0, Math.min(1, t))
@@ -337,7 +339,7 @@ function bakedRange(layer: ShareLayer): { min: number; max: number } {
 
 function fmtValue(layer: ShareLayer, v: number): string {
   const meta = LAYER_META[layer.type]
-  const fixed = layer.type === 'ndvi' ? v.toFixed(2) : v.toFixed(1).replace(/\.0$/, '')
+  const fixed = layer.type === 'ndvi' || layer.type === 'ndre' ? v.toFixed(2) : v.toFixed(1).replace(/\.0$/, '')
   return meta.unit ? `${fixed} ${meta.unit}` : fixed
 }
 
@@ -4316,7 +4318,7 @@ export default function SharedPropertyMap({
 
               {canLiveRecolor ? (
                 <div className="pt-2 px-1">
-                  {layer.type === 'ndvi' ? (
+                  {layer.type === 'ndvi' || layer.type === 'ndre' ? (
                     <Slider
                       min={-1}
                       max={1}

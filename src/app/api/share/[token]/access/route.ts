@@ -12,7 +12,7 @@ const supabaseAdmin = createClient(
 const SIGNED_URL_TTL = 21600 // 6 hours — covers a long viewing session before tiles need re-auth
 
 interface StoredLayer {
-  type: 'rgb' | 'ndvi' | 'chm'
+  type: 'rgb' | 'ndvi' | 'ndre' | 'chm'
   storage_path: string
   bounds: { north: number; south: number; east: number; west: number }
   value_min?: number
@@ -44,6 +44,8 @@ interface StoredFlight {
   // Multi-site shares (the demo link): each flight is a different site.
   site_label?: string | null // shown under the share title while this flight is open
   order?: number // dropdown position (ascending); flights without one sort by date after
+  // Documents for this flight (e.g. a health report PDF), opened from the share header.
+  reports?: { title: string; path: string }[]
   tiles_prefix?: string // borrow another share's tiles: '<shareId>/<flightKey>' or '<shareId>' (legacy)
 }
 
@@ -203,6 +205,19 @@ export async function POST(
       return { ...base, url: await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.storage_path, SIGNED_URL_TTL) }
     }
 
+    // A report whose file can't be signed is left out rather than failing the whole share.
+    const resolveReports = async (reports: StoredFlight['reports']) => {
+      const out: { title: string; url: string }[] = []
+      for (const r of reports || []) {
+        try {
+          out.push({ title: r.title, url: await getSignedUrl(BUCKETS.PROPERTY_SHARES, r.path, SIGNED_URL_TTL) })
+        } catch {
+          // Missing file — no button for it.
+        }
+      }
+      return out
+    }
+
     // Build the dated flights. Fall back to a single 'legacy' flight from the
     // share's top-level layers if it hasn't been backfilled yet.
     const storedFlights: StoredFlight[] =
@@ -219,6 +234,7 @@ export async function POST(
         order: f.order,
         bounds: f.bounds ?? share.bounds,
         layers: await Promise.all((f.layers || []).map((l) => resolveLayer(f.key, l, f.tiles_prefix))),
+        reports: await resolveReports(f.reports),
       }))
     )
     // Explicit order first, then newest first (nulls last).

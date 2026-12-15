@@ -6,7 +6,7 @@ import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Loader2, Lock } from 'lucide-react'
+import { FileText, Loader2, Lock } from 'lucide-react'
 import type { SharedPropertyData } from '@/components/shared-property-map'
 
 const SharedPropertyMap = dynamic(() => import('@/components/shared-property-map'), {
@@ -126,6 +126,20 @@ export default function SharePage() {
           {/* Right: one labeled date dropdown per parcel */}
           <div className="justify-self-end min-w-0 flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
             {switching && <Loader2 className="h-4 w-4 animate-spin text-green-200 shrink-0" />}
+            {(selectedFlight?.reports || []).map((r) => (
+              <a
+                key={r.url}
+                href={r.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={r.title}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-1.5 text-xs sm:text-sm text-green-50 hover:bg-white/20"
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">{r.title}</span>
+                <span className="sr-only sm:hidden">{r.title}</span>
+              </a>
+            ))}
             {(data.locations || []).map((loc) => {
               const isActive = loc.token === currentToken
               return (

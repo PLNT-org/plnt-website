@@ -14,7 +14,7 @@ const supabaseAdmin = createClient(
 )
 
 interface StoredLayer {
-  type: 'rgb' | 'ndvi' | 'chm'
+  type: 'rgb' | 'ndvi' | 'ndre' | 'chm'
   points_path?: string
 }
 

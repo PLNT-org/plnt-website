@@ -18,7 +18,7 @@ import {
   ArrowLeft, Copy, Check, Trash2, Users, Pencil, Terminal, Loader2,
 } from 'lucide-react'
 
-type LayerType = 'rgb' | 'ndvi' | 'chm'
+type LayerType = 'rgb' | 'ndvi' | 'ndre' | 'chm'
 
 interface ShareRow {
   id: string
