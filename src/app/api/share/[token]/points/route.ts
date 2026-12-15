@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { verifyAccessToken, verifyEditToken } from '@/lib/share/access-token'
+import { REVIEW_MARK } from '@/lib/share/review-count'
 
 // Viewer corrections to a gated share's plant count. Each row is a manual
 // add/remove made on the link (see scripts/migrations/share_point_edits.sql).
@@ -42,6 +43,8 @@ export async function GET(request: NextRequest) {
   if (!shareId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const flightKey = request.nextUrl.searchParams.get('flight') ?? ''
+  // Edits made on an unpublished review count are for staff only.
+  if (flightKey.includes(REVIEW_MARK) && !canEdit(request, shareId)) return staffOnly()
   // Page past PostgREST's default 1000-row cap: a heavily-corrected flight can
   // have thousands of edits, and truncating at 1000 would silently revert the
   // viewer's corrected count on reload.

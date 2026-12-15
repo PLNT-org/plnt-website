@@ -3,6 +3,15 @@ import { createClient } from '@supabase/supabase-js'
 import { BUCKETS, getSignedUrl } from '@/lib/supabase/storage'
 import { signAccessToken, signTileSource, signEditToken } from '@/lib/share/access-token'
 import { logShareAccess } from '@/lib/share/access-log'
+import {
+  checkStaffCode,
+  createStaffCode,
+  emailStaffCode,
+  isListedStaff,
+  mayEmailCode,
+  setStaffCookie,
+  verifiedStaffEmail,
+} from '@/lib/share/staff-code'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -63,14 +72,16 @@ function tileUrlTemplate(flightKey: string, layerType: string, accessToken: stri
   return `/api/share/tiles/${flightKey}/${layerType}/{z}/{x}/{y}?k=${accessToken}${s}`
 }
 
-// POST - Redeem a share link. Requires an email on the share's allowlist.
+// POST - Redeem a share link. Requires an email on the share's allowlist. A PLNT staff address must
+// also be proven with an emailed code: the first call answers 401 { codeRequired, challenge }, the
+// second sends { email, code, challenge } back. A browser that passed once skips this for 30 days.
 // On success, returns short-lived signed URLs for each layer's COG.
 export async function POST(
   request: NextRequest,
   { params }: { params: { token: string } }
 ) {
   try {
-    const { email } = await request.json()
+    const { email, code, challenge } = await request.json()
     const normalizedEmail = String(email || '').trim().toLowerCase()
 
     if (!normalizedEmail.includes('@')) {
@@ -117,27 +128,62 @@ export async function POST(
       )
     }
 
+    const listedStaff = isListedStaff(normalizedEmail, allowed)
+    let provenNow = false // this request carried a correct code
+    if (listedStaff && typeof code === 'string' && code.trim()) {
+      provenNow = checkStaffCode(normalizedEmail, code, String(challenge || ''))
+      if (!provenNow) {
+        await logShareAccess({
+          request, linkType: 'share', token: params.token, outcome: 'denied_email',
+          email: normalizedEmail, shareId: share.id,
+        })
+        return NextResponse.json(
+          { error: 'That code is wrong or has expired.', codeRequired: true },
+          { status: 401 }
+        )
+      }
+    }
+    const viewerIsStaff = listedStaff && (provenNow || verifiedStaffEmail(request) === normalizedEmail)
+    // On an open link ('*') anyone may look, so an unproven staff address gets the ordinary view.
+    if (listedStaff && !viewerIsStaff && !openToAnyone) {
+      if (!mayEmailCode(normalizedEmail)) {
+        return NextResponse.json(
+          { error: 'Too many codes requested. Use the latest one, or try again in 10 minutes.' },
+          { status: 429 }
+        )
+      }
+      const fresh = createStaffCode(normalizedEmail)
+      if (!(await emailStaffCode(normalizedEmail, fresh.code))) {
+        return NextResponse.json(
+          { error: 'We could not email your sign-in code. Please try again shortly.' },
+          { status: 502 }
+        )
+      }
+      return NextResponse.json({ codeRequired: true, challenge: fresh.challenge }, { status: 401 })
+    }
+    // What this viewer may see by name (other locations, staff-only layers). An unproven staff
+    // address on an open link counts as nobody in particular.
+    const trustedEmail = listedStaff && !viewerIsStaff ? '' : normalizedEmail
+
     await logShareAccess({
       request, linkType: 'share', token: params.token, outcome: 'granted',
       email: normalizedEmail, shareId: share.id,
     })
 
     const accessToken = signAccessToken(share.id)
-    // PLNT staff: an @plnt.net address listed on this share by name (not let in by '*' or a domain
-    // rule). Only staff get the add/remove tool and see edits marked as edits.
-    const viewerIsStaff = normalizedEmail.endsWith('@plnt.net') && allowed.includes(normalizedEmail)
+    // Only proven staff get the add/remove tool, review counts, and edits marked as edits.
     const editToken = viewerIsStaff ? signEditToken(share.id) : undefined
 
     // Field targets can be scoped to a subset of the allowlist; an absent list
     // means "everyone who can open this share".
     const canSeeFieldTargets = (layer: StoredLayer) =>
       !layer.field_targets_emails?.length ||
-      layer.field_targets_emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
+      layer.field_targets_emails.map((e) => e.trim().toLowerCase()).includes(trustedEmail)
 
     // Health flags likewise: an absent list means everyone on the share sees them.
     const canSeeHealth = (layer: StoredLayer) =>
       !layer.health_emails?.length ||
-      layer.health_emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
+      layer.health_emails.map((e) => e.trim().toLowerCase()).includes(trustedEmail)
 
     // Resolve a stored layer into client-ready URLs for a given flight.
     const resolveLayer = async (flightKey: string, layer: StoredLayer, tilesPrefix?: string) => {
@@ -239,10 +285,12 @@ export async function POST(
     // client's parcels (e.g. the operator, who is on everything). Gated by having
     // just cleared this share's email check above.
     const sameClient = (share.client_name || '').trim().toLowerCase()
-    const { data: locShares } = await supabaseAdmin
-      .from('property_shares')
-      .select('token, title, client_name, expires_at, flights')
-      .contains('allowed_emails', [normalizedEmail])
+    const { data: locShares } = trustedEmail
+      ? await supabaseAdmin
+          .from('property_shares')
+          .select('token, title, client_name, expires_at, flights')
+          .contains('allowed_emails', [trustedEmail])
+      : { data: [] as any[] }
     const now = Date.now()
     const locations = (locShares || [])
       .filter((s) => (s.client_name || '').trim().toLowerCase() === sameClient)
@@ -288,7 +336,7 @@ export async function POST(
       }
     }
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       title: share.title,
       client_name: share.client_name,
       bounds: latest?.bounds ?? share.bounds,
@@ -307,6 +355,8 @@ export async function POST(
       // Signed URL of the walkthrough steps, when this share has one.
       tourUrl,
     })
+    if (provenNow) setStaffCookie(response, normalizedEmail)
+    return response
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to load share' },
