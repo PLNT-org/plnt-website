@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { Layers, X, Maximize2, Minimize2, RotateCcw, Leaf, Pencil, Trash2, Check, ChevronUp, ChevronRight, Crosshair, Table2, Download, ChevronDown, FileSpreadsheet, FileText, MousePointerClick, Square, Lasso, Flag, LocateFixed, Navigation, Footprints, ClipboardList, Eye } from 'lucide-react'
+import { Layers, X, Maximize2, Minimize2, RotateCcw, Leaf, Pencil, Trash2, Check, ChevronUp, ChevronRight, ChevronLeft, Crosshair, Link2, Table2, Download, ChevronDown, FileSpreadsheet, FileText, MousePointerClick, Square, Lasso, Flag, LocateFixed, Navigation, Footprints, ClipboardList, Eye } from 'lucide-react'
 import { ShareWalkthrough, TourChip, TourPointers, type Tour, type TourStep } from '@/components/share-walkthrough'
 import { Slider } from '@/components/ui/slider'
 import { SPECIES_LIST } from '@/lib/species-list'
@@ -672,9 +672,10 @@ export default function SharedPropertyMap({
       document.removeEventListener('keydown', onKey)
     }
   }, [dlMenuOpen])
-  // Opening the inventory closes an open bay card, which would otherwise sit over the drawer's buttons.
+  // On a phone, opening the inventory closes an open bay panel, which would otherwise sit over the
+  // drawer. On a wider screen the panel moves up above the drawer and stays open.
   useEffect(() => {
-    if (invOpen) setSelectedBayId(null)
+    if (invOpen && window.innerWidth < 640) setSelectedBayId(null)
     else setDlMenuOpen(false)
   }, [invOpen])
 
@@ -2457,6 +2458,14 @@ export default function SharedPropertyMap({
     if (!layer) return
     layer.clearLayers()
     if (!annot.block) return
+    // With a bay open, dim everything else: a dark sheet over the map with the bay cut out of it.
+    const selPlot = selectedBayId ? plots.find((p) => p.id === selectedBayId && p.bayRef) : null
+    const selRing = selPlot?.boundary?.coordinates?.[0]
+    if (selRing && !reviewer) {
+      const world: [number, number][] = [[-85, -180], [-85, 180], [85, 180], [85, -180]]
+      const hole = selRing.map(([lng, lat]) => [lat, lng] as [number, number])
+      L.polygon([world, hole], { pane: 'bays', interactive: false, stroke: false, fillColor: '#08160f', fillOpacity: 0.45 }).addTo(layer)
+    }
     for (const plot of plots) {
       const ring = plot.boundary?.coordinates?.[0]
       if (!plot.bayRef || !ring) continue
@@ -2464,18 +2473,18 @@ export default function SharedPropertyMap({
       if (flightKey && plot.flightKeys?.length && !plot.flightKeys.includes(flightKey)) continue
       const coords = ring.map(([lng, lat]) => [lat, lng] as [number, number])
       const sel = plot.id === selectedBayId
-      const color = sel ? '#ffd600' : reviewer ? confidenceMeta(plot.countConfidence).color : '#ffffff'
+      const color = sel ? (reviewer ? '#ffd600' : '#ffffff') : reviewer ? confidenceMeta(plot.countConfidence).color : '#ffffff'
       const polygon = L.polygon(coords, {
         pane: 'bays',
         // While plants are being added or removed, the dots need the clicks; while a plot is
         // being drawn, the map does (a bay would open its card under each corner click).
         interactive: !editingCount && !isDrawing,
         color,
-        weight: sel ? 3 : reviewer ? 1.5 : 1,
+        weight: sel ? 4 : reviewer ? 1.5 : 1,
         // Faint while zoomed out, where thousands of white outlines read as stripes over the photo.
         opacity: sel ? 1 : reviewer ? 0.9 : dotsHidden ? 0.2 : 0.55,
         fillColor: color,
-        fillOpacity: sel ? 0.25 : reviewer ? 0.15 : 0.03,
+        fillOpacity: sel ? (reviewer ? 0.25 : 0) : reviewer ? 0.15 : 0.03,
       })
       polygon.on('click', () => {
         setSelectedBayId(plot.id)
@@ -2495,9 +2504,54 @@ export default function SharedPropertyMap({
       setOrdersOpen(false)
       const ring = plot.boundary?.coordinates?.[0]
       const map = mapRef.current
-      if (ring && map) map.fitBounds(L.latLngBounds(ring.map(([lng, lat]) => [lat, lng] as [number, number])).pad(1.5))
+      if (!ring || !map) return
+      const bounds = L.latLngBounds(ring.map(([lng, lat]) => [lat, lng] as [number, number]))
+      // Keep the bay clear of the bay panel: beside it on a wide screen, above it on a phone.
+      const size = map.getSize()
+      const wide = size.x >= 640
+      // A phone has no room for both: the bay panel takes the bottom of the screen from the inventory.
+      if (!wide && invOpen) setInvOpen(false)
+      const invPx = wide && invOpen ? Math.round(size.y * invFrac) : 0
+      map.fitBounds(bounds, {
+        paddingTopLeft: [wide ? 22 * 16 + 48 : 24, 96],
+        paddingBottomRight: [32, (wide ? 72 : Math.round(size.y * 0.6) + 24) + invPx],
+        maxZoom: 22,
+      })
     },
-    [plots]
+    [plots, invOpen, invFrac]
+  )
+
+  // A shared bay link (?bay=<bay ref>) opens that bay once the bays load.
+  const bayParamDoneRef = useRef(false)
+  useEffect(() => {
+    if (bayParamDoneRef.current || !plots.length) return
+    bayParamDoneRef.current = true
+    const want = new URLSearchParams(window.location.search).get('bay')
+    if (!want) return
+    const p = plots.find(
+      (q) => q.bayRef === want && (!flightKey || !q.flightKeys?.length || q.flightKeys.includes(flightKey))
+    )
+    if (p) goToBay(p.id)
+  }, [plots, flightKey, goToBay])
+
+  // Copy a link that opens this bay (and its flight) for anyone on the share.
+  const [bayLinkCopied, setBayLinkCopied] = useState(false)
+  const [bayLinkShown, setBayLinkShown] = useState('') // shown to copy by hand when the clipboard is blocked
+  const copyBayLink = useCallback(
+    async (bayRef: string) => {
+      const u = new URL(window.location.href)
+      u.search = ''
+      u.searchParams.set('bay', bayRef)
+      if (flightKey) u.searchParams.set('flight', flightKey)
+      try {
+        await navigator.clipboard.writeText(u.toString())
+        setBayLinkCopied(true)
+        setTimeout(() => setBayLinkCopied(false), 2000)
+      } catch {
+        setBayLinkShown(u.toString())
+      }
+    },
+    [flightKey]
   )
 
   const createOrder = useCallback(async () => {
@@ -3310,6 +3364,19 @@ export default function SharedPropertyMap({
       (a, b) =>
         (a.species ?? '').localeCompare(b.species ?? '') || (a.size ?? Infinity) - (b.size ?? Infinity)
     )
+
+  // The inventory line holding the open bay, if the inventory lists it ("Show in inventory").
+  const selectedInvLine = selectedBayId
+    ? speciesSizeGroups.find((ss) => ss.blocks.some((b) => b.plotIds.includes(selectedBayId))) ?? null
+    : null
+  const showBayInInventory = () => {
+    if (!selectedInvLine || !selectedBayId) return
+    setOrdersOpen(false)
+    setInvOpen(true)
+    setInvExpanded(new Set([selectedInvLine.key]))
+    const id = selectedBayId
+    setTimeout(() => document.querySelector(`[data-bay-row="${id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300)
+  }
 
   // Total count for a species+size rollup = sum across its per-block groups.
   const sizeGroupIds = (ss: { blocks: { plotIds: string[] }[] }) => ss.blocks.flatMap((b) => b.plotIds)
@@ -4615,112 +4682,161 @@ export default function SharedPropertyMap({
         </div>
       )}
 
-      {/* Bay card — the published count for one bay, confirm or correct it, flag it */}
+      {/* Bay label on the map while a bay is open */}
+      {selectedBay && selectedBay.bayRef && !ordersOpen && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[1000] hidden md:flex items-center gap-2 rounded-lg bg-white/95 shadow-lg px-3 py-1.5 text-[13px] text-gray-900 whitespace-nowrap">
+          <span className="font-bold">{plotTitle(selectedBay)}</span>
+          {selectedBay.species && (
+            <>
+              <span className="text-gray-400">·</span>
+              <span>{selectedBay.species}</span>
+            </>
+          )}
+          {bayCount(selectedBay) != null && (
+            <>
+              <span className="text-gray-400">·</span>
+              <span className="font-semibold tabular-nums">
+                {bayCount(selectedBay)!.toLocaleString()} {plotSizes?.unit === 'ft' ? 'trees' : 'plants'}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Bay panel — one bay's count, sizes and details on the left; confirm or correct it, flag it */}
       {selectedBay && !ordersOpen && (
         <div
           data-tour="bay-card"
-          className="absolute right-3 bottom-14 z-[1160] w-[min(22rem,calc(100%-1.5rem))] max-h-[72%] overflow-y-auto rounded-xl bg-white shadow-xl border border-gray-200"
+          className="absolute z-[1160] left-3 right-3 bottom-14 max-h-[60%] sm:right-auto sm:top-20 sm:w-[22rem] sm:max-h-none overflow-y-auto rounded-xl bg-white shadow-xl border border-gray-200"
+          style={invOpen ? { bottom: `calc(${Math.round(invFrac * 100)}% + 0.75rem)` } : undefined}
         >
-          <div className="flex items-start justify-between gap-2 px-4 pt-3 pb-2">
-            <div>
-              <div className="text-lg font-semibold text-gray-900 leading-tight">{plotTitle(selectedBay)}</div>
-              {/* The species is the headline under the name: a leaf and bold green text. Drawn plots add the pot size. */}
-              {selectedBay.species ? (
-                <div
-                  className="mt-1 flex items-start gap-1.5 text-sm font-semibold text-[#0f2e1d] leading-snug"
-                  data-testid="bay-details"
-                >
-                  <Leaf className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    {selectedBay.species}
-                    {selectedBay.size != null && <span className="font-normal text-gray-500"> · {selectedBay.size}-Gallon</span>}
-                  </span>
-                </div>
-              ) : selectedBay.bayRef ? (
-                selectedBay.size != null && (
-                  <div className="mt-1 text-sm text-gray-500" data-testid="bay-details">
-                    {selectedBay.size}-Gallon
-                  </div>
-                )
-              ) : (
-                <div className="text-[11px] text-gray-500">{selectedBay.size != null ? `${selectedBay.size}-Gallon` : 'Drawn on the map'}</div>
-              )}
-            </div>
+          <div className="px-4 pt-2">
             <button
               onClick={() => setSelectedBayId(null)}
-              className="text-gray-400 hover:text-gray-700 p-1"
-              title="Close"
-              aria-label="Close bay card"
+              className="inline-flex items-center gap-1 min-h-[36px] text-[13px] font-semibold text-[#144733] hover:underline"
+              aria-label="Close bay panel"
             >
-              <X className="h-4 w-4" />
+              <ChevronLeft className="h-4 w-4" />
+              Back to map
             </button>
           </div>
-          <div className="flex items-end justify-between gap-3 px-4">
-            <div>
-              <div className="text-3xl font-bold text-gray-900 leading-none tabular-nums">
-                {bayCount(selectedBay) != null ? bayCount(selectedBay)!.toLocaleString() : '—'}
+          <div className="px-4" data-testid="bay-details">
+            {selectedBay.species && <div className="text-[13px] font-semibold text-gray-500">{plotTitle(selectedBay)}</div>}
+            <div className="text-xl font-bold text-gray-900 leading-tight">
+              {selectedBay.species || (selectedBay.bayRef ? plotTitle(selectedBay) : 'Drawn on the map')}
+            </div>
+            {selectedBay.countConfidence === 'verified' && !showMethodNotes && (
+              <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#eef5ef] px-2.5 py-1 text-[12px] font-semibold text-[#144733]">
+                <Check className="h-3 w-3" />
+                Count reviewed by PLNT
+              </span>
+            )}
+            {showMethodNotes && (selectedBay.bayRef || selectedBay.countConfidence) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span
+                  className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                  style={{ backgroundColor: confidenceMeta(selectedBay.countConfidence).color }}
+                >
+                  {confidenceMeta(selectedBay.countConfidence).label}
+                </span>
+                <span className="text-[11px] text-gray-500">{confidenceMeta(selectedBay.countConfidence).note}</span>
               </div>
-              <div className="text-xs text-gray-500 mt-1">plants counted{selectedBay.manualCount != null ? ' (entered)' : ''}</div>
-            </div>
-            <div className="flex flex-col items-end gap-1 max-w-[11rem]">
-              {selectedBay.bayRef || selectedBay.countConfidence ? (
-                showMethodNotes && (
-                <>
-                  <span
-                    className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                    style={{ backgroundColor: confidenceMeta(selectedBay.countConfidence).color }}
-                  >
-                    {confidenceMeta(selectedBay.countConfidence).label}
-                  </span>
-                  <span className="text-[11px] text-gray-500 text-right">{confidenceMeta(selectedBay.countConfidence).note}</span>
-                </>
-                )
-              ) : (
-                <>
-                  <span className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-white bg-gray-500">Drawn on the map</span>
-                </>
-              )}
-            </div>
+            )}
           </div>
           {(() => {
             const sz = plotSizes?.plots[selectedBay.id]
-            if (!sz || (sz.height == null && sz.width == null && sz.caliper_in == null)) return null
-            const u = plotSizes!.unit
+            const u = plotSizes?.unit ?? 'in'
             // Whole units (feet to one decimal, for trees); a measured size that rounds to nothing reads "under 1".
             const whole = (v: number) =>
               u === 'ft' ? `${v.toFixed(1)} ft` : Math.round(v) >= 1 ? `${Math.round(v)} ${u}` : `under 1 ${u}`
+            const n = bayCount(selectedBay)
+            const read = sz?.plants ? `${sz.plants.toLocaleString()} read` : ''
+            const tiles: { label: string; value: string; sub: string }[] = [
+              {
+                label: u === 'ft' ? 'Trees' : 'Plants',
+                value: n != null ? n.toLocaleString() : '—',
+                sub: selectedBay.manualCount != null ? 'entered by hand' : 'counted',
+              },
+            ]
+            if (sz?.height != null) tiles.push({ label: 'Avg height', value: whole(sz.height), sub: read })
+            if (sz?.caliper_in != null) tiles.push({ label: 'Avg caliper', value: `${sz.caliper_in.toFixed(2)} in`, sub: '' })
+            else if (sz?.width != null) tiles.push({ label: 'Avg width', value: whole(sz.width), sub: read })
+            const details: [string, string][] = []
+            if (selectedBay.size != null) details.push(['Container', `${selectedBay.size}-Gallon`])
+            if (selectedBay.readinessDate) details.push(['Ready', fmtReadiness(selectedBay.readinessDate)])
+            if (selectedBay.plantedDate) details.push(['Planted', fmtReadiness(selectedBay.plantedDate)])
+            if (selectedBay.block != null) details.push(['Block', String(selectedBay.block)])
             return (
-              <div className="px-4 pt-2" data-testid="plot-size">
-                <div className="flex items-baseline gap-4 text-xs text-gray-800">
-                  {sz.height != null && (
-                    <span>
-                      <span className="font-semibold tabular-nums">{whole(sz.height)}</span> avg height
-                    </span>
-                  )}
-                  {sz.width != null && (
-                    <span>
-                      <span className="font-semibold tabular-nums">{whole(sz.width)}</span> avg width
-                    </span>
-                  )}
-                  {sz.caliper_in != null && (
-                    <span>
-                      <span className="font-semibold tabular-nums">{sz.caliper_in.toFixed(2)} in</span> avg caliper
-                    </span>
-                  )}
+              <>
+                <div className="grid gap-2 px-4 mt-3" style={{ gridTemplateColumns: `repeat(${tiles.length}, minmax(0, 1fr))` }}>
+                  {tiles.map((t) => (
+                    <div key={t.label} className="rounded-lg bg-[#f6f6f3] px-3 py-2">
+                      <div className="text-[11px] text-gray-500">{t.label}</div>
+                      <div className="text-lg font-bold text-[#144733] tabular-nums leading-tight">{t.value}</div>
+                      {t.sub && <div className="text-[11px] text-gray-500">{t.sub}</div>}
+                    </div>
+                  ))}
                 </div>
-                <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">
-                  {sz.note ? sz.note : <>
-                  {sz.height != null
-                    ? sz.height_from === 'ground'
-                      ? 'Height from the ground, pot included. '
-                      : sz.height_from === 'soil'
-                        ? 'Height above the soil. '
-                        : 'Height above the pot rim. '
-                    : ''}
-                  Estimated from the imagery{sz.plants ? ` on ${sz.plants.toLocaleString()} plants` : ''}.
-                  </>}
-                </div>
-              </div>
+                {sz && (sz.height != null || sz.width != null || sz.caliper_in != null) && (
+                  <div className="px-4 mt-2 text-[11px] text-gray-500 leading-snug" data-testid="plot-size">
+                    {sz.note ? sz.note : <>
+                    {sz.height != null
+                      ? sz.height_from === 'ground'
+                        ? 'Height from the ground, pot included. '
+                        : sz.height_from === 'soil'
+                          ? 'Height above the soil. '
+                          : 'Height above the pot rim. '
+                      : ''}
+                    Estimated from the imagery{sz.plants ? ` on ${sz.plants.toLocaleString()} plants` : ''}.
+                    </>}
+                  </div>
+                )}
+                {details.length > 0 && (
+                  <div className="px-4 mt-2 text-sm">
+                    {details.map(([k, v]) => (
+                      <div key={k} className="flex justify-between py-1.5 border-t border-gray-100">
+                        <span className="text-gray-500">{k}</span>
+                        <span className="text-gray-900">{v}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(selectedInvLine || selectedBay.bayRef) && (
+                  <div className="flex gap-2 px-4 mt-3">
+                    {selectedInvLine && (
+                      <button
+                        onClick={showBayInInventory}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-[#144733] px-2 py-2 text-sm font-semibold text-[#144733] hover:bg-[#eef5ef]"
+                      >
+                        <Table2 className="h-4 w-4" />
+                        Show in inventory
+                      </button>
+                    )}
+                    {selectedBay.bayRef && (
+                      <button
+                        onClick={() => {
+                          setBayLinkShown('')
+                          copyBayLink(selectedBay.bayRef!)
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md border border-gray-300 px-2 py-2 text-sm font-semibold text-gray-800 hover:bg-gray-50"
+                      >
+                        <Link2 className="h-4 w-4" />
+                        {bayLinkCopied ? 'Link copied' : 'Copy link to bay'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {bayLinkShown && (
+                  <input
+                    readOnly
+                    value={bayLinkShown}
+                    onFocus={(e) => e.currentTarget.select()}
+                    aria-label="Link to this bay"
+                    className="mx-4 mt-2 w-[calc(100%-2rem)] rounded-md border border-gray-300 px-2 py-1.5 text-xs text-gray-700"
+                  />
+                )}
+                <div className="mx-4 mt-3 border-t border-gray-100" />
+              </>
             )
           })()}
           {bayHealth && (
@@ -5203,13 +5319,22 @@ export default function SharedPropertyMap({
                         {/* Per-block drill-down (location detail). */}
                         {expanded &&
                           ss.blocks.map((g) => (
-                            <tr key={g.key} className="bg-gray-50/60">
+                            <tr
+                              key={g.key}
+                              data-bay-row={g.plotIds.length === 1 ? g.plotIds[0] : undefined}
+                              className={selectedBayId && g.plotIds.includes(selectedBayId) ? 'bg-[#eef5ef] font-semibold shadow-[inset_3px_0_0_#144733]' : 'bg-gray-50/60'}
+                            >
                               <td
                                 className="px-3 py-1.5 pl-9 text-xs"
                                 data-tour={ss === speciesSizeGroups[0] && g === ss.blocks[0] ? 'inv-first-block' : undefined}
                               >
                                 <button
-                                  onClick={() => locatePlots(g.plotIds)}
+                                  onClick={() => {
+                                    // A line that is one published bay opens that bay's panel; others just frame their plots.
+                                    const one = g.plotIds.length === 1 ? plots.find((p) => p.id === g.plotIds[0] && p.bayRef) : null
+                                    if (one) goToBay(one.id)
+                                    else locatePlots(g.plotIds)
+                                  }}
                                   data-tour={g.block != null ? `inv-block-${g.block}` : undefined}
                                   className="inline-flex items-center gap-1 text-gray-500 hover:text-green-700"
                                   title="Show this block on the map"

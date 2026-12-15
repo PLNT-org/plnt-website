@@ -74,7 +74,11 @@ export default function SharePage() {
     else loadShare(tok, { switching: true, flightKey })
   }
 
-  const submit = () => loadShare(urlToken as string)
+  // A shared bay link carries its flight (?flight=<key>); open that date when it is on this share.
+  const submit = () => {
+    const f = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('flight') : null
+    loadShare(urlToken as string, f ? { flightKey: f } : {})
+  }
 
   if (data) {
     // The selected flight supplies the imagery; boundaries/inventory come from the parcel.
@@ -127,7 +131,7 @@ export default function SharePage() {
               return (
                 <div key={loc.token} className="flex items-center gap-1.5">
                   <span
-                    className={`text-[11px] truncate max-w-[7rem] ${isActive ? 'text-green-100 font-medium' : 'text-green-200/70'}`}
+                    className={`hidden sm:inline text-[11px] truncate max-w-[7rem] ${isActive ? 'text-green-100 font-medium' : 'text-green-200/70'}`}
                   >
                     {loc.title}
                   </span>
