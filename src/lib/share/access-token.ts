@@ -35,6 +35,24 @@ export function verifyAccessToken(token: string): { shareId: string } | null {
   return { shareId }
 }
 
+// Staff-only edit token: issued with the access token when the viewer is PLNT staff (an @plnt.net
+// address listed on the share by name). The points API requires it to add or remove plants, so
+// clients see the corrected count but cannot change it.
+export function signEditToken(shareId: string): string {
+  const exp = Date.now() + TTL_MS
+  return `${shareId}.${exp}.${hmac(`edit|${shareId}|${exp}`)}`
+}
+
+export function verifyEditToken(token: string, shareId: string): boolean {
+  const parts = token.split('.')
+  if (parts.length !== 3 || parts[0] !== shareId) return false
+  const expected = hmac(`edit|${parts[0]}|${parts[1]}`)
+  if (parts[2].length !== expected.length) return false
+  if (!timingSafeEqual(Buffer.from(parts[2]), Buffer.from(expected))) return false
+  const exp = Number(parts[1])
+  return Number.isFinite(exp) && exp >= Date.now()
+}
+
 // A flight can borrow another share's tile pyramid (the demo link shows other
 // nurseries' imagery without copying it). The access route signs the borrowed
 // storage prefix for this share + flight; the tile proxy accepts only a prefix
