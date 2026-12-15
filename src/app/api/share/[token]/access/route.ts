@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { BUCKETS, getSignedUrl } from '@/lib/supabase/storage'
-import { signAccessToken, signTileSource } from '@/lib/share/access-token'
+import { signAccessToken, signTileSource, signEditToken } from '@/lib/share/access-token'
 import { logShareAccess } from '@/lib/share/access-log'
 
 const supabaseAdmin = createClient(
@@ -123,6 +123,10 @@ export async function POST(
     })
 
     const accessToken = signAccessToken(share.id)
+    // PLNT staff: an @plnt.net address listed on this share by name (not let in by '*' or a domain
+    // rule). Only staff get the add/remove tool and see edits marked as edits.
+    const viewerIsStaff = normalizedEmail.endsWith('@plnt.net') && allowed.includes(normalizedEmail)
+    const editToken = viewerIsStaff ? signEditToken(share.id) : undefined
 
     // Field targets can be scoped to a subset of the allowlist; an absent list
     // means "everyone who can open this share".
@@ -291,6 +295,9 @@ export async function POST(
       layers, // latest flight's layers (back-compat)
       // Lets the viewer call the gated plots API (draw/save boundary plots).
       accessToken,
+      // Staff only: lets the viewer add/remove plants (see viewerIsStaff above).
+      viewerIsStaff,
+      editToken,
       // All locations (shares) this email can view; powers the location dropdown.
       locations,
       // Dated orthophoto sets; powers the flight-date dropdown.

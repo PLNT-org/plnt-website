@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { verifyAccessToken } from '@/lib/share/access-token'
+import { verifyAccessToken, verifyEditToken } from '@/lib/share/access-token'
 
 // Viewer corrections to a gated share's plant count. Each row is a manual
 // add/remove made on the link (see scripts/migrations/share_point_edits.sql).
@@ -18,6 +18,14 @@ function shareIdFromRequest(request: NextRequest): string | null {
   if (!k) return null
   return verifyAccessToken(k)?.shareId ?? null
 }
+
+// Adding or removing plants is for PLNT staff only: their access response carries an edit token
+// (`?e=`). Everyone on the share can still read the edits, so clients see the corrected count.
+function canEdit(request: NextRequest, shareId: string): boolean {
+  const e = request.nextUrl.searchParams.get('e')
+  return !!e && verifyEditToken(e, shareId)
+}
+const staffOnly = () => NextResponse.json({ error: 'Only PLNT staff can change the count on this link.' }, { status: 403 })
 
 // Match the 6-decimal rounding publish-survey uses when it writes points.json,
 // so a 'remove' edit lines up exactly with the detected dot it hides.
@@ -82,6 +90,7 @@ async function existingRemoveKeys(shareId: string, flightKey: string): Promise<S
 export async function POST(request: NextRequest) {
   const shareId = shareIdFromRequest(request)
   if (!shareId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!canEdit(request, shareId)) return staffOnly()
 
   let body: any
   try {
@@ -177,6 +186,7 @@ async function bulkRemove(shareId: string, body: any) {
 export async function DELETE(request: NextRequest) {
   const shareId = shareIdFromRequest(request)
   if (!shareId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!canEdit(request, shareId)) return staffOnly()
 
   const params = request.nextUrl.searchParams
   const id = params.get('id')

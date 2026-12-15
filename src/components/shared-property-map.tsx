@@ -239,6 +239,10 @@ export interface SharedPropertyData {
   bounds: { north: number; south: number; east: number; west: number }
   layers: ShareLayer[]
   accessToken?: string // gates the plots API (draw/save boundary plots)
+  // PLNT staff (decided by the server): only they get the add/remove tool and see edits marked as
+  // edits; everyone else sees the corrected count as plain dots. editToken lets them save edits.
+  viewerIsStaff?: boolean
+  editToken?: string
   locations?: ShareLocation[] // other locations this viewer's email can open
   flights?: ShareFlight[] // dated orthophoto sets for this parcel (newest first)
   // Confine the view to the surveyed parcel: the initial fitted view becomes
@@ -1087,7 +1091,8 @@ export default function SharedPropertyMap({
   const removeCount = pointEdits.reduce((n, e) => n + (e.kind === 'remove' ? 1 : 0), 0)
   const effectiveCount = baseCount + addCount - removeCount
   const hasEdits = pointEdits.length > 0
-  const canEditCount = !!rgbLayer?.pointsUrl && !!data.accessToken
+  const isStaff = !!data.viewerIsStaff && !!data.editToken
+  const canEditCount = isStaff && !!rgbLayer?.pointsUrl && !!data.accessToken
   const showCount = !!visible['rgb'] && (typeof rgbLayer?.plant_count === 'number' || hasEdits)
 
   // Per-plant dots, tied to RGB visibility + the markers toggle. Fetch the
@@ -1150,7 +1155,7 @@ export default function SharedPropertyMap({
             renderer,
             ...style,
             // viewer-added = amber, flagged = red (stressed) / orange (sparse), detected = green
-            fillColor: added ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
+            fillColor: added && isStaff ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
             color: '#ffffff',
             opacity: 1,
           })
@@ -1805,6 +1810,8 @@ export default function SharedPropertyMap({
   // Single-dot edits are optimistic: the dot changes on screen at once (a temporary edit), the save
   // runs in the background, and a failed save puts the dot back with a short message.
   const kParam = data.accessToken ? encodeURIComponent(data.accessToken) : ''
+  // Staff edit token, appended to every request that changes the count.
+  const eQ = data.editToken ? `&e=${encodeURIComponent(data.editToken)}` : ''
   const saveFailed = useCallback(() => setEraseError('Could not save that change, so it was undone. Please try again.'), [])
 
   // Add a plant the model missed at the clicked location.
@@ -1821,7 +1828,7 @@ export default function SharedPropertyMap({
       setPendingSaves((n) => n + 1)
       const save = (async (): Promise<string | null> => {
         try {
-          const res = await fetch(`/api/share/${token}/points?k=${kParam}`, {
+          const res = await fetch(`/api/share/${token}/points?k=${kParam}${eQ}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'add', lat, lng, email: viewerEmail }),
@@ -1868,7 +1875,7 @@ export default function SharedPropertyMap({
           try {
             const id = await savedId(edit.id)
             if (!id) return // its add never saved, so there is nothing to delete
-            const res = await fetch(`/api/share/${token}/points?k=${kParam}&id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+            const res = await fetch(`/api/share/${token}/points?k=${kParam}&id=${encodeURIComponent(id)}${eQ}`, { method: 'DELETE' })
             if (!res.ok) throw new Error('undo failed')
           } catch {
             setPointEdits((p) => (p.some((e) => e.id === edit.id) ? p : [...p, edit]))
@@ -1885,7 +1892,7 @@ export default function SharedPropertyMap({
       setPendingSaves((n) => n + 1)
       void (async () => {
         try {
-          const res = await fetch(`/api/share/${token}/points?k=${kParam}`, {
+          const res = await fetch(`/api/share/${token}/points?k=${kParam}${eQ}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ flightKey: flightKey ?? '', kind: 'remove', lat: pt.lat, lng: pt.lng, email: viewerEmail }),
@@ -1915,7 +1922,7 @@ export default function SharedPropertyMap({
       // Let single-dot saves land first, so none of them reappears after the reset.
       await Promise.all(Array.from(tmpSavesRef.current.values()))
       const res = await fetch(
-        `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&flight=${encodeURIComponent(flightKey ?? '')}&all=1`,
+        `/api/share/${token}/points?k=${encodeURIComponent(data.accessToken)}&flight=${encodeURIComponent(flightKey ?? '')}&all=1${eQ}`,
         { method: 'DELETE' }
       )
       if (res.ok) setPointEdits([])
@@ -2008,7 +2015,7 @@ export default function SharedPropertyMap({
         for (let i = 0; i < ids.length; i += CHUNK) {
           const slice = ids.slice(i, i + CHUNK)
           const res = await fetch(
-            `/api/share/${token}/points?k=${k}&ids=${encodeURIComponent(slice.join(','))}`,
+            `/api/share/${token}/points?k=${k}&ids=${encodeURIComponent(slice.join(','))}${eQ}`,
             { method: 'DELETE' }
           )
           if (!res.ok) throw new Error('delete failed')
@@ -2021,7 +2028,7 @@ export default function SharedPropertyMap({
       if (areaSel.detected.length > 0) {
         const CHUNK = 2000
         for (let i = 0; i < areaSel.detected.length; i += CHUNK) {
-          const res = await fetch(`/api/share/${token}/points?k=${k}`, {
+          const res = await fetch(`/api/share/${token}/points?k=${k}${eQ}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -3773,7 +3780,7 @@ export default function SharedPropertyMap({
           <Leaf className="h-4 w-4 text-green-300 shrink-0" />
           <span className="text-sm font-semibold tabular-nums">{effectiveCount.toLocaleString()}</span>
           <span className="text-xs text-green-200/80">plants counted</span>
-          {hasEdits && (
+          {hasEdits && isStaff && (
             <span
               className="text-[10px] text-amber-300 border-l border-white/20 pl-2"
               title={`Adjusted by a viewer: ${addCount} added, ${removeCount} removed`}
