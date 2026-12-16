@@ -19,13 +19,13 @@ function shareIdFromRequest(request: NextRequest): string | null {
   return verifyAccessToken(k)?.shareId ?? null
 }
 
-// Adding or removing plants is for PLNT staff only: their access response carries an edit token
-// (`?e=`). Everyone on the share can still read the edits, so clients see the corrected count.
+// Adding or removing plants is for PLNT staff and the link's named editors: their access response
+// carries an edit token (`?e=`). Everyone on the share can still read the edits, so clients see the corrected count.
 function canEdit(request: NextRequest, shareId: string): boolean {
   const e = request.nextUrl.searchParams.get('e')
   return !!e && verifyEditToken(e, shareId)
 }
-const staffOnly = () => NextResponse.json({ error: 'Only PLNT staff can change the count on this link.' }, { status: 403 })
+const editorsOnly = () => NextResponse.json({ error: 'You do not have permission to change the count on this link.' }, { status: 403 })
 
 // Match the 6-decimal rounding publish-survey uses when it writes points.json,
 // so a 'remove' edit lines up exactly with the detected dot it hides.
@@ -90,7 +90,7 @@ async function existingRemoveKeys(shareId: string, flightKey: string): Promise<S
 export async function POST(request: NextRequest) {
   const shareId = shareIdFromRequest(request)
   if (!shareId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!canEdit(request, shareId)) return staffOnly()
+  if (!canEdit(request, shareId)) return editorsOnly()
 
   let body: any
   try {
@@ -186,7 +186,7 @@ async function bulkRemove(shareId: string, body: any) {
 export async function DELETE(request: NextRequest) {
   const shareId = shareIdFromRequest(request)
   if (!shareId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!canEdit(request, shareId)) return staffOnly()
+  if (!canEdit(request, shareId)) return editorsOnly()
 
   const params = request.nextUrl.searchParams
   const id = params.get('id')

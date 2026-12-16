@@ -35,8 +35,8 @@ export function verifyAccessToken(token: string): { shareId: string } | null {
   return { shareId }
 }
 
-// Staff-only edit token: issued with the access token when the viewer is PLNT staff (an @plnt.net
-// address listed on the share by name). The points API requires it to add or remove plants, so
+// Edit token: issued with the access token when the viewer is PLNT staff (an @plnt.net address
+// listed on the share by name) or one of the share's named editors (edit_emails). The points API requires it to add or remove plants, so
 // clients see the corrected count but cannot change it.
 export function signEditToken(shareId: string): string {
   const exp = Date.now() + TTL_MS
