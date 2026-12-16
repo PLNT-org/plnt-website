@@ -26,6 +26,9 @@ interface StoredLayer {
   inventory_bays?: boolean
   // When present, only these addresses get the health flags (staff review before a client sees them).
   health_emails?: string[]
+  // People besides PLNT staff who may add and remove plants on this link. Each must also be on the
+  // allowlist by name. Set on any flight's layer, it covers the whole link.
+  edit_emails?: string[]
   max_zoom?: number // deepest zoom level tiles were generated for (default 22)
   // A handful of identified specimens to walk to and verify in the field.
   field_targets_path?: string
@@ -126,9 +129,15 @@ export async function POST(
 
     const accessToken = signAccessToken(share.id)
     // PLNT staff: an @plnt.net address listed on this share by name (not let in by '*' or a domain
-    // rule). Only staff get the add/remove tool and see edits marked as edits.
+    // rule). Staff get the add/remove tool and see edits marked as edits.
     const viewerIsStaff = normalizedEmail.endsWith('@plnt.net') && allowed.includes(normalizedEmail)
-    const editToken = viewerIsStaff ? signEditToken(share.id) : undefined
+    // Named editors of this link get the same add/remove tool, but are not staff.
+    const viewerIsEditor =
+      allowed.includes(normalizedEmail) &&
+      (Array.isArray(share.flights) ? (share.flights as StoredFlight[]) : []).some((f) =>
+        (f.layers || []).some((l) => l.edit_emails?.some((e) => e.trim().toLowerCase() === normalizedEmail))
+      )
+    const editToken = viewerIsStaff || viewerIsEditor ? signEditToken(share.id) : undefined
 
     // Field targets can be scoped to a subset of the allowlist; an absent list
     // means "everyone who can open this share".
@@ -311,8 +320,8 @@ export async function POST(
       layers, // latest flight's layers (back-compat)
       // Lets the viewer call the gated plots API (draw/save boundary plots).
       accessToken,
-      // Staff only: lets the viewer add/remove plants (see viewerIsStaff above).
       viewerIsStaff,
+      // Staff and this link's named editors: lets the viewer add/remove plants.
       editToken,
       // All locations (shares) this email can view; powers the location dropdown.
       locations,

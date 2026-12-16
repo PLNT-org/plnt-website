@@ -240,8 +240,8 @@ export interface SharedPropertyData {
   bounds: { north: number; south: number; east: number; west: number }
   layers: ShareLayer[]
   accessToken?: string // gates the plots API (draw/save boundary plots)
-  // PLNT staff (decided by the server): only they get the add/remove tool and see edits marked as
-  // edits; everyone else sees the corrected count as plain dots. editToken lets them save edits.
+  // editToken (issued by the server to PLNT staff and the link's named editors) lets a viewer add and
+  // remove plants and see edits marked as edits; everyone else sees the corrected count as plain dots.
   viewerIsStaff?: boolean
   editToken?: string
   locations?: ShareLocation[] // other locations this viewer's email can open
@@ -1094,8 +1094,8 @@ export default function SharedPropertyMap({
   const removeCount = pointEdits.reduce((n, e) => n + (e.kind === 'remove' ? 1 : 0), 0)
   const effectiveCount = baseCount + addCount - removeCount
   const hasEdits = pointEdits.length > 0
-  const isStaff = !!data.viewerIsStaff && !!data.editToken
-  const canEditCount = isStaff && !!rgbLayer?.pointsUrl && !!data.accessToken
+  const isEditor = !!data.editToken
+  const canEditCount = isEditor && !!rgbLayer?.pointsUrl && !!data.accessToken
   const showCount = !!visible['rgb'] && (typeof rgbLayer?.plant_count === 'number' || hasEdits)
 
   // Per-plant dots, tied to RGB visibility + the markers toggle. Fetch the
@@ -1158,7 +1158,7 @@ export default function SharedPropertyMap({
             renderer,
             ...style,
             // viewer-added = amber, flagged = red (stressed) / orange (sparse), detected = green
-            fillColor: added && isStaff ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
+            fillColor: added && isEditor ? '#f59e0b' : health ? HEALTH_COLORS[health.kind] ?? '#ef4444' : '#22c55e',
             color: '#ffffff',
             opacity: 1,
           })
@@ -3849,7 +3849,7 @@ export default function SharedPropertyMap({
           <Leaf className="h-4 w-4 text-green-300 shrink-0" />
           <span className="text-sm font-semibold tabular-nums">{effectiveCount.toLocaleString()}</span>
           <span className="text-xs text-green-200/80">plants counted</span>
-          {hasEdits && isStaff && (
+          {hasEdits && isEditor && (
             <span
               className="text-[10px] text-amber-300 border-l border-white/20 pl-2"
               title={`Adjusted by a viewer: ${addCount} added, ${removeCount} removed`}
@@ -4095,13 +4095,16 @@ export default function SharedPropertyMap({
                               {addCount > 0 && removeCount > 0 && ' · '}
                               {removeCount > 0 && `−${removeCount} removed`}
                             </span>
-                            <button
-                              onClick={resetPointEdits}
-                              disabled={savingPoint}
-                              className="shrink-0 text-gray-400 underline hover:text-red-600 disabled:opacity-50"
-                            >
-                              Reset
-                            </button>
+                            {/* Reset clears everyone's edits on this flight, so it stays with staff. */}
+                            {data.viewerIsStaff && (
+                              <button
+                                onClick={resetPointEdits}
+                                disabled={savingPoint}
+                                className="shrink-0 text-gray-400 underline hover:text-red-600 disabled:opacity-50"
+                              >
+                                Reset
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
