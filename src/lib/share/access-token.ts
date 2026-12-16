@@ -38,19 +38,28 @@ export function verifyAccessToken(token: string): { shareId: string } | null {
 // Edit token: issued with the access token when the viewer is PLNT staff (an @plnt.net address
 // listed on the share by name) or one of the share's named editors (edit_emails). The points API requires it to add or remove plants, so
 // clients see the corrected count but cannot change it.
-export function signEditToken(shareId: string): string {
+// It carries the editor's address, so saves are credited to whoever signed in rather than to an
+// address the browser sends.
+export function signEditToken(shareId: string, email: string): string {
   const exp = Date.now() + TTL_MS
-  return `${shareId}.${exp}.${hmac(`edit|${shareId}|${exp}`)}`
+  const who = Buffer.from(email).toString('base64url')
+  return `${shareId}.${exp}.${who}.${hmac(`edit|${shareId}|${exp}|${who}`)}`
 }
 
-export function verifyEditToken(token: string, shareId: string): boolean {
+export function verifyEditToken(token: string, shareId: string): { email: string | null } | null {
   const parts = token.split('.')
-  if (parts.length !== 3 || parts[0] !== shareId) return false
-  const expected = hmac(`edit|${parts[0]}|${parts[1]}`)
-  if (parts[2].length !== expected.length) return false
-  if (!timingSafeEqual(Buffer.from(parts[2]), Buffer.from(expected))) return false
-  const exp = Number(parts[1])
-  return Number.isFinite(exp) && exp >= Date.now()
+  // Maps opened before addresses were added to the token hold a three-part one for up to 6 hours.
+  const legacy = parts.length === 3
+  if ((!legacy && parts.length !== 4) || parts[0] !== shareId) return null
+  const [, expStr] = parts
+  const who = legacy ? null : parts[2]
+  const sig = parts[parts.length - 1]
+  const expected = hmac(`edit|${shareId}|${expStr}${who === null ? '' : `|${who}`}`)
+  if (sig.length !== expected.length) return null
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null
+  const exp = Number(expStr)
+  if (!Number.isFinite(exp) || exp < Date.now()) return null
+  return { email: who === null ? null : Buffer.from(who, 'base64url').toString() }
 }
 
 // A flight can borrow another share's tile pyramid (the demo link shows other

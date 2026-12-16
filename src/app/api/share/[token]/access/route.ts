@@ -137,7 +137,7 @@ export async function POST(
       (Array.isArray(share.flights) ? (share.flights as StoredFlight[]) : []).some((f) =>
         (f.layers || []).some((l) => l.edit_emails?.some((e) => e.trim().toLowerCase() === normalizedEmail))
       )
-    const editToken = viewerIsStaff || viewerIsEditor ? signEditToken(share.id) : undefined
+    const editToken = viewerIsStaff || viewerIsEditor ? signEditToken(share.id, normalizedEmail) : undefined
 
     // Field targets can be scoped to a subset of the allowlist; an absent list
     // means "everyone who can open this share".
