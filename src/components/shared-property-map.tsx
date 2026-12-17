@@ -288,6 +288,8 @@ type SpeciesBoxProps = {
 type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
 const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
 const speciesName = (p: SpeciesBoxProps) => p.common || p.botanical
+// A few boxes lie outside the numbered bays; their `bay` says so in words.
+const speciesBay = (p: SpeciesBoxProps) => (/\d/.test(p.bay) ? `Bay ${p.bay}` : p.bay.charAt(0).toUpperCase() + p.bay.slice(1))
 // '#15' = 15 gallon. The growers' lists write box sizes as a bare 24, 36 or 48 (inches).
 const containerName = (can: string) => {
   const n = can.replace('#', '')
@@ -601,7 +603,7 @@ export default function SharedPropertyMap({
   const [healthCounts, setHealthCounts] = useState<{ stressed: number; sparse: number } | null>(null)
   // The raw flag rows, kept for per-bay counts on the bay card.
   const [healthRows, setHealthRows] = useState<[number, number, string, string][] | null>(null)
-  // Species boxes. Off until asked for: while shown they take the clicks from the bays under them.
+  // Species boxes, shown as soon as they load. While shown they take the clicks from the bays under them.
   const [speciesBoxes, setSpeciesBoxes] = useState<SpeciesBoxFile | null>(null)
   const [showSpeciesBoxes, setShowSpeciesBoxes] = useState(false)
   // The species box whose card is open, by its label, and the drawn boxes so it can be highlighted.
@@ -796,12 +798,6 @@ export default function SharedPropertyMap({
   const tourGuideRef = useRef<L.LatLng[] | null>(null)
   const tourGuideKeyRef = useRef('')
   const tourSeenKey = `plnt-tour-seen:${token}`
-  // Both halves of the one species switch, so a walkthrough's "turn on Species" step starts from off.
-  const turnSpeciesOff = () => {
-    setAnnot((p) => ({ ...p, species: false }))
-    setShowSpeciesBoxes(false)
-    setSelectedSpecies(null)
-  }
 
   useEffect(() => {
     if (!data.tourUrl) return
@@ -828,7 +824,6 @@ export default function SharedPropertyMap({
           if (t.mode === 'pills') {
             // Same clean start as the Walkthrough button (pills mode has no intro card).
             setPanelOpen(false)
-            turnSpeciesOff()
             setTourStep(0)
           } else setTourStep(-1)
         }
@@ -930,7 +925,8 @@ export default function SharedPropertyMap({
     if (tour?.mode === 'pills') {
       if (isDrawing) cancelDrawing()
       setPanelOpen(false)
-      turnSpeciesOff()
+      // With a species map the switch stays as it is: on, the tour skips its "turn on Species" step.
+      if (!speciesBoxes) setAnnot((p) => ({ ...p, species: false }))
       setInvOpen(false)
       setSelectedBayId(null) // an open bay card would skip a "click this bay" step
       setTourStep(0)
@@ -1202,7 +1198,11 @@ export default function SharedPropertyMap({
     fetch(speciesBoxesUrl)
       .then((r) => (r.ok ? r.json() : null))
       .then((j: SpeciesBoxFile | null) => {
-        if (!cancelled && j && Array.isArray(j.features)) setSpeciesBoxes(j)
+        if (cancelled || !j || !Array.isArray(j.features)) return
+        setSpeciesBoxes(j)
+        // A flight with a species map opens with it on (the one switch covers drawn species plots too).
+        setShowSpeciesBoxes(true)
+        setAnnot((p) => ({ ...p, species: true }))
       })
       .catch((err) => console.error('Failed to load species boxes:', err))
     return () => {
@@ -3741,7 +3741,7 @@ export default function SharedPropertyMap({
           b.height_in == null ? '' : sizeUnit === 'ft' ? Math.round((b.height_in / 12) * 10) / 10 : Math.round(b.height_in),
           b.width_in == null ? '' : Math.round(b.width_in),
           ...(showCaliperCol ? [b.caliper_in ?? ''] : []),
-          `Bay ${b.bay}, box ${b.label}`,
+          `${speciesBay(b)}, box ${b.label}`,
           '',
           '',
           ...(showHealthCols ? (['stressed', 'sparse'] as const).map((k) => healthSum([`box:${b.label}`], k)) : []),
@@ -4463,7 +4463,7 @@ export default function SharedPropertyMap({
                 title: speciesBoxes ? 'Species map' : ANNOT_META.species.label,
                 tour: 'species-toggle',
                 tip: speciesBoxes
-                  ? 'Named from the photos, not confirmed on the ground. Click a box for its details and how sure the name is.'
+                  ? 'Named from the photos, not confirmed on the ground. Click a box for its details.'
                   : undefined,
                 checked: speciesBoxes ? rgbOn && showSpeciesBoxes : annot.species,
                 onChange: (on) => {
@@ -5083,17 +5083,11 @@ export default function SharedPropertyMap({
           </div>
           <div className="px-4">
             <div className="text-[13px] font-semibold text-gray-500">
-              Bay {speciesCard.bay} · box {speciesCard.label}
+              {speciesBay(speciesCard)} · box {speciesCard.label}
             </div>
             <div className="text-xl font-bold text-gray-900 leading-tight">{speciesCard.common || speciesCard.botanical}</div>
             {speciesCard.common && speciesCard.common !== speciesCard.botanical && <div className="text-sm italic text-gray-600">{speciesCard.botanical}</div>}
-            {speciesNamed(speciesCard) && (
-              <div className="mt-2 text-[12px] text-gray-600">
-                {speciesCard.named_by
-                  ? `Named by ${speciesCard.named_by}`
-                  : `${speciesCard.confidence} confidence, named from photos, not confirmed`}
-              </div>
-            )}
+            {speciesCard.named_by && <div className="mt-2 text-[12px] text-gray-600">Named by {speciesCard.named_by}</div>}
           </div>
           {(() => {
             const tiles: [string, string][] = [
@@ -5105,10 +5099,6 @@ export default function SharedPropertyMap({
               // Caliper is only read on trees with a visible trunk.
               if (speciesCard.caliper_in != null) tiles.push(['Avg caliper', `${speciesCard.caliper_in.toFixed(1)} in`])
             }
-            const details = [
-              ['What shows', speciesCard.what_shows],
-              ['Could also be', speciesCard.could_also_be],
-            ].filter(([, v]) => v)
             return (
               <>
                 <div className="grid grid-cols-2 gap-2 px-4 mt-3">
@@ -5119,17 +5109,12 @@ export default function SharedPropertyMap({
                     </div>
                   ))}
                 </div>
-                {speciesCard.size_note && (
-                  <div className="px-4 mt-2 text-[11px] text-gray-500 leading-snug">Sizes: {speciesCard.size_note}.</div>
+                {speciesCard.could_also_be && (
+                  <div className="mx-4 mt-3 pt-2 border-t border-gray-100 text-sm">
+                    <div className="text-[11px] text-gray-500">Could also be</div>
+                    <div className="text-gray-900">{speciesCard.could_also_be}</div>
+                  </div>
                 )}
-                <div className="px-4 mt-2 text-sm">
-                  {details.map(([k, v]) => (
-                    <div key={k} className="py-1.5 border-t border-gray-100">
-                      <div className="text-[11px] text-gray-500">{k}</div>
-                      <div className="text-gray-900">{v}</div>
-                    </div>
-                  ))}
-                </div>
               </>
             )
           })()}
@@ -5938,7 +5923,7 @@ export default function SharedPropertyMap({
                                   title="Show this box on the map"
                                 >
                                   <Crosshair className="h-3 w-3 shrink-0" />
-                                  Bay {b.bay} · box {b.label}
+                                  {speciesBay(b)} · box {b.label}
                                   {speciesNamed(b) && (
                                     <span className="text-gray-400">
                                       · {b.named_by ? `named by ${b.named_by}` : `${b.confidence.toLowerCase()} confidence`}
