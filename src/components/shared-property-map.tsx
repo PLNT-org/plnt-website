@@ -5824,10 +5824,6 @@ export default function SharedPropertyMap({
                           Species map{data.viewerIsStaff && !rgbLayer?.speciesBoxesShared && ', PLNT staff only'}.
                         </span>{' '}
                         Named from the photos and not confirmed on the ground unless marked.
-                        {speciesSizeGroups.length > 0 &&
-                          ' These are the same plants as any plots listed above, so don’t add the two together.'}
-                        {showHealthCols &&
-                          ' A plant without a health flag is not proven healthy: some stock can’t be judged from photos.'}
                         </div>
                       </td>
                     </tr>
