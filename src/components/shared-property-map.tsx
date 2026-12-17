@@ -295,6 +295,61 @@ const containerName = (can: string) => {
   if (['24', '36', '48'].includes(n)) return `${n}-inch box`
   return /^\d+$/.test(n) ? `${n} gallon` : n === 'box' ? 'Wooden box' : n
 }
+const inchesText = (v?: number | null) => (v == null ? null : Math.round(v) >= 1 ? `${Math.round(v)} in` : 'under 1 in')
+// Inventory lines from the species boxes: one per species and container, holding its boxes.
+type SpeciesBoxLine = {
+  key: string
+  common: string
+  botanical: string
+  can: string
+  count: number
+  height: number | null
+  width: number | null
+  caliper: number | null
+  boxes: SpeciesBoxProps[]
+}
+const speciesBoxLines = (file: SpeciesBoxFile | null): SpeciesBoxLine[] => {
+  const groups = new Map<string, SpeciesBoxProps[]>()
+  for (const { properties: p } of file?.features ?? []) {
+    if (!p.counted_plants) continue // a box on ground that isn't part of the count
+    const key = `sp:${p.botanical}|${p.botanical === 'No plant seen' ? '' : p.can}`
+    groups.set(key, [...(groups.get(key) ?? []), p])
+  }
+  // Averages are weighted by each box's plants, over the boxes that have a reading. Unidentified
+  // boxes are different plants, so an average across them would mean nothing.
+  const avg = (boxes: SpeciesBoxProps[], field: 'height_in' | 'width_in' | 'caliper_in') => {
+    if (boxes.length > 1 && !speciesNamed(boxes[0])) return null
+    let sum = 0
+    let n = 0
+    for (const b of boxes) {
+      const v = b[field]
+      if (v == null) continue
+      sum += v * b.counted_plants
+      n += b.counted_plants
+    }
+    return n ? sum / n : null
+  }
+  // Named species first, then unidentified plants, then points with no plant.
+  const rank = (p: SpeciesBoxProps) => (speciesNamed(p) ? 0 : p.confidence === 'Unknown' ? 1 : 2)
+  const gallons = (can: string) => parseInt(can.replace('#', ''), 10) || Infinity
+  return Array.from(groups, ([key, boxes]) => ({
+    key,
+    common: boxes[0].common,
+    botanical: boxes[0].botanical,
+    can: boxes[0].can,
+    count: boxes.reduce((t, b) => t + b.counted_plants, 0),
+    height: avg(boxes, 'height_in'),
+    width: avg(boxes, 'width_in'),
+    caliper: avg(boxes, 'caliper_in'),
+    boxes: [...boxes].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+  })).sort(
+    (a, b) =>
+      rank(a.boxes[0]) - rank(b.boxes[0]) ||
+      (a.common || a.botanical).localeCompare(b.common || b.botanical) ||
+      a.botanical.localeCompare(b.botanical) ||
+      gallons(a.can) - gallons(b.can)
+  )
+}
 const speciesColor = (p: SpeciesBoxProps) => {
   if (!speciesNamed(p)) return '#d1d5db'
   let h = 0
@@ -2638,6 +2693,55 @@ export default function SharedPropertyMap({
     ? speciesBoxes?.features.find((f) => f.properties.label === selectedSpecies)?.properties ?? null
     : null
 
+  const speciesLines = useMemo(() => speciesBoxLines(speciesBoxes), [speciesBoxes])
+  // Flag counts per species box label and per drawn plot id.
+  const invHealth = useMemo(() => {
+    const out = new Map<string, { stressed: number; sparse: number }>()
+    if (!healthRows || !speciesBoxes) return out
+    const removed = new Set(pointEdits.filter((e) => e.kind === 'remove').map((e) => ptKey(e.lat, e.lng)))
+    const areas: [string, number[][]][] = [
+      ...speciesBoxes.features.map((f): [string, number[][]] => [`box:${f.properties.label}`, f.geometry.coordinates[0]]),
+      ...plots
+        .filter((p) => !!p.species && !!p.boundary?.coordinates?.[0])
+        .map((p): [string, number[][]] => [`plot:${p.id}`, p.boundary.coordinates[0]]),
+    ]
+    for (const [lat, lng, kind] of healthRows) {
+      if (removed.has(ptKey(lat, lng))) continue
+      for (const [id, ring] of areas) {
+        if (!pointInRing(lng, lat, ring)) continue
+        const h = out.get(id) ?? { stressed: 0, sparse: 0 }
+        if (kind === 'sparse') h.sparse++
+        else h.stressed++
+        out.set(id, h)
+      }
+    }
+    return out
+  }, [healthRows, speciesBoxes, plots, pointEdits])
+  const healthSum = (ids: string[], kind: 'stressed' | 'sparse') => ids.reduce((t, id) => t + (invHealth.get(id)?.[kind] ?? 0), 0)
+  // Show species boxes on the map from an inventory line: frame them, and open the card when it is one box.
+  const showSpeciesOnMap = (labels: string[]) => {
+    const map = mapRef.current
+    const rings = (speciesBoxes?.features ?? [])
+      .filter((f) => labels.includes(f.properties.label))
+      .flatMap((f) => f.geometry.coordinates[0])
+    if (!map || !rings.length) return
+    setVisible((v) => ({ ...v, rgb: true }))
+    setShowSpeciesBoxes(true)
+    setSelectedBayId(null)
+    setSelectedSpecies(labels.length === 1 ? labels[0] : null)
+    const size = map.getSize()
+    const wide = size.x >= 640
+    if (!wide) setInvOpen(false)
+    const card = labels.length === 1
+    map.fitBounds(L.latLngBounds(rings.map(([lng, lat]) => [lat, lng] as [number, number])), {
+      paddingTopLeft: [wide && card ? 22 * 16 + 48 : 32, wide ? 64 : 96],
+      paddingBottomRight: [32, (wide ? Math.round(size.y * Math.min(invFrac, 0.7)) : card ? Math.round(size.y * 0.6) : 72) + 16],
+      maxZoom: 22,
+    })
+    // A full-height sheet would hide the map the line was just shown on.
+    if (wide && invFrac > 0.7) setInvFrac(0.5)
+  }
+
   // Frame a bay and select it (from the orders sheet).
   const goToBay = useCallback(
     (plotId: string | null) => {
@@ -3551,6 +3655,31 @@ export default function SharedPropertyMap({
   const showInvHeight = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.height != null)
   const showInvCaliper = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.caliper_in != null)
 
+  // The species boxes are only ever sent to PLNT staff, so these lines and columns are too.
+  const hasSpeciesLines = speciesLines.length > 0
+  const showHeightCol = showInvHeight || hasSpeciesLines
+  const showCaliperCol = showInvCaliper || speciesLines.some((l) => l.caliper != null)
+  const healthCells = (ids: string[], small = false) =>
+    (['stressed', 'sparse'] as const).map((k) => {
+      const n = healthSum(ids, k)
+      return (
+        <td key={k} className={`px-3 text-right tabular-nums ${small ? 'py-1.5 text-xs' : 'py-2'}`}>
+          {n ? (
+            <span className="inline-flex items-center gap-1.5 text-gray-900">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: HEALTH_COLORS[k] }} />
+              {n.toLocaleString()}
+            </span>
+          ) : small ? null : (
+            <span className="text-gray-300">—</span>
+          )}
+        </td>
+      )
+    })
+  const invLineCount = speciesSizeGroups.length + speciesLines.length
+  // Health flags inside each box and drawn plot (viewer-removed dots excluded), for viewers who get the flags.
+  const showHealthCols = hasSpeciesLines && !!healthRows
+  const invColCount = (showHealthCols ? 2 : 0) + 6 + (showHeightCol ? 1 : 0) + (hasSpeciesLines ? 1 : 0) + (showCaliperCol ? 1 : 0)
+
   // Export the current location's species inventory (matches the drawer's columns).
   // "Count Source" travels with the number so a hand-entered figure is never
   // mistaken for one the survey measured once this leaves the app.
@@ -3560,11 +3689,14 @@ export default function SharedPropertyMap({
       'Size (gal)',
       'Count',
       'Count Source',
-      ...(showInvHeight ? [`Avg Height (${sizeUnit})`] : []),
-      ...(showInvCaliper ? ['Avg Caliper (in)'] : []),
+      ...(showHeightCol ? [`Avg Height (${sizeUnit})`] : []),
+      ...(hasSpeciesLines ? ['Avg Width (in)'] : []),
+      ...(showCaliperCol ? ['Avg Caliper (in)'] : []),
       'Block',
       'Planted Date',
       'Ready Date',
+      ...(showHealthCols ? ['Stressed', 'Sparse'] : []),
+      ...(hasSpeciesLines ? ['Species Name From'] : []),
     ]
     const rows: (string | number)[][] = inventoryGroups.map((g) => {
       const h = sizeAvg(g.plotIds, 'height')
@@ -3574,13 +3706,42 @@ export default function SharedPropertyMap({
         g.size != null ? g.size : '',
         groupCount(g) ?? '',
         groupCount(g) == null ? '' : countSource(g.plotIds),
-        ...(showInvHeight ? [h == null ? '' : sizeUnit === 'ft' ? Math.round(h * 10) / 10 : Math.round(h)] : []),
-        ...(showInvCaliper ? [c == null ? '' : Math.round(c * 100) / 100] : []),
+        ...(showHeightCol ? [h == null ? '' : sizeUnit === 'ft' ? Math.round(h * 10) / 10 : Math.round(h)] : []),
+        ...(hasSpeciesLines ? [''] : []),
+        ...(showCaliperCol ? [c == null ? '' : Math.round(c * 100) / 100] : []),
         g.block != null ? g.block : g.bay ? `Bay ${g.bay}` : '',
         g.plantedDate ? fmtReadiness(g.plantedDate) : '',
         g.readinessDate ? fmtReadiness(g.readinessDate) : '',
+        ...(showHealthCols
+          ? (['stressed', 'sparse'] as const).map((k) => healthSum(g.plotIds.map((id) => `plot:${id}`), k))
+          : []),
+        ...(hasSpeciesLines ? ['Plot on the map'] : []),
       ]
     })
+    // One row per species box, marked so an unconfirmed name is never mistaken for the grower's own.
+    for (const l of speciesLines) {
+      for (const b of l.boxes) {
+        const gal = b.can.startsWith('#') && containerName(b.can).endsWith('gallon')
+        rows.push([
+          b.common && b.common !== b.botanical ? `${b.botanical} (${b.common})` : b.botanical,
+          b.botanical === 'No plant seen' ? '' : gal ? Number(b.can.slice(1)) : containerName(b.can),
+          b.counted_plants,
+          'detected',
+          b.height_in == null ? '' : sizeUnit === 'ft' ? Math.round((b.height_in / 12) * 10) / 10 : Math.round(b.height_in),
+          b.width_in == null ? '' : Math.round(b.width_in),
+          ...(showCaliperCol ? [b.caliper_in ?? ''] : []),
+          `Bay ${b.bay}, box ${b.label}`,
+          '',
+          '',
+          ...(showHealthCols ? (['stressed', 'sparse'] as const).map((k) => healthSum([`box:${b.label}`], k)) : []),
+          b.named_by
+            ? `Named by ${b.named_by}`
+            : speciesNamed(b)
+              ? `Photos, unconfirmed (${b.confidence.toLowerCase()} confidence)`
+              : 'Not named',
+        ])
+      }
+    }
     return { headers, rows }
   }
   const saveFile = (blob: Blob, ext: string) => {
@@ -4892,7 +5053,7 @@ export default function SharedPropertyMap({
               Bay {speciesCard.bay} · box {speciesCard.label}
             </div>
             <div className="text-xl font-bold text-gray-900 leading-tight">{speciesCard.common || speciesCard.botanical}</div>
-            {speciesCard.common && <div className="text-sm italic text-gray-600">{speciesCard.botanical}</div>}
+            {speciesCard.common && speciesCard.common !== speciesCard.botanical && <div className="text-sm italic text-gray-600">{speciesCard.botanical}</div>}
             {speciesNamed(speciesCard) && (
               <div className="mt-2 text-[12px] text-gray-600">
                 {speciesCard.named_by
@@ -4902,13 +5063,12 @@ export default function SharedPropertyMap({
             )}
           </div>
           {(() => {
-            const inches = (v?: number) => (v == null ? '—' : Math.round(v) >= 1 ? `${Math.round(v)} in` : 'under 1 in')
             const tiles: [string, string][] = [
               [speciesCard.confidence === 'None' ? 'Counted points' : 'Plants', speciesCard.counted_plants.toLocaleString()],
             ]
             if (speciesCard.botanical !== 'No plant seen') tiles.unshift(['Container', containerName(speciesCard.can)])
             if (speciesCard.confidence !== 'None') {
-              tiles.push(['Avg height', inches(speciesCard.height_in)], ['Avg width', inches(speciesCard.width_in)])
+              tiles.push(['Avg height', inchesText(speciesCard.height_in) ?? '—'], ['Avg width', inchesText(speciesCard.width_in) ?? '—'])
               // Caliper is only read on trees with a visible trunk.
               if (speciesCard.caliper_in != null) tiles.push(['Avg caliper', `${speciesCard.caliper_in.toFixed(1)} in`])
             }
@@ -5363,7 +5523,7 @@ export default function SharedPropertyMap({
         >
           <Table2 className="h-4 w-4" />
           Inventory
-          <span className="text-green-300 tabular-nums">({speciesSizeGroups.length})</span>
+          <span className="text-green-300 tabular-nums">({invLineCount})</span>
           <ChevronUp className="h-4 w-4" />
         </button>
       )}
@@ -5382,13 +5542,13 @@ export default function SharedPropertyMap({
             <div className="absolute left-1/2 -translate-x-1/2 top-1.5 h-1 w-10 rounded-full bg-gray-300" />
             <Table2 className="h-4 w-4 text-[#0f2e1d] shrink-0" />
             <span className="text-sm font-semibold text-gray-900">Inventory</span>
-            <span className="text-xs text-gray-400 tabular-nums">{speciesSizeGroups.length} lines</span>
+            <span className="text-xs text-gray-400 tabular-nums">{invLineCount} lines</span>
             <div className="ml-auto flex items-center gap-1">
               <div ref={dlMenuRef} className="relative">
                 <button
                   onClick={() => setDlMenuOpen((o) => !o)}
                   data-tour="download"
-                  disabled={speciesSizeGroups.length === 0}
+                  disabled={invLineCount === 0}
                   className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
                   title="Download the inventory (Excel or CSV)"
                   aria-haspopup="menu"
@@ -5452,7 +5612,7 @@ export default function SharedPropertyMap({
 
           {/* Table */}
           <div className="flex-1 overflow-auto">
-            {speciesSizeGroups.length === 0 ? (
+            {invLineCount === 0 ? (
               <div className="h-full flex items-center justify-center text-sm text-gray-400 p-6 text-center">
                 No species plots yet. Turn on Species and use its “Draw” button to add one.
               </div>
@@ -5463,8 +5623,15 @@ export default function SharedPropertyMap({
                     <th className="text-left font-medium px-3 py-2">Species</th>
                     <th className="text-left font-medium px-3 py-2">Size</th>
                     <th className="text-right font-medium px-3 py-2">Count</th>
-                    {showInvHeight && <th className="text-right font-medium px-3 py-2">Avg Height</th>}
-                    {showInvCaliper && <th className="text-right font-medium px-3 py-2">Avg Caliper</th>}
+                    {showHeightCol && <th className="text-right font-medium px-3 py-2">Avg Height</th>}
+                    {hasSpeciesLines && <th className="text-right font-medium px-3 py-2">Avg Width</th>}
+                    {showCaliperCol && <th className="text-right font-medium px-3 py-2">Avg Caliper</th>}
+                    {showHealthCols && (
+                      <>
+                        <th className="text-right font-medium px-3 py-2">Stressed</th>
+                        <th className="text-right font-medium px-3 py-2">Sparse</th>
+                      </>
+                    )}
                     <th className="text-left font-medium px-3 py-2">Planted Date</th>
                     <th className="text-left font-medium px-3 py-2">Ready Date</th>
                     <th className="px-3 py-2 w-14"></th>
@@ -5525,16 +5692,18 @@ export default function SharedPropertyMap({
                               )
                             })()}
                           </td>
-                          {showInvHeight && (
+                          {showHeightCol && (
                             <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                               {fmtInvHeight(sizeAvg(sizeGroupIds(ss), 'height')) ?? <span className="text-gray-300">—</span>}
                             </td>
                           )}
-                          {showInvCaliper && (
+                          {hasSpeciesLines && <td className="px-3 py-2 text-right text-gray-300">—</td>}
+                          {showCaliperCol && (
                             <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                               {fmtInvCaliper(sizeAvg(sizeGroupIds(ss), 'caliper_in')) ?? <span className="text-gray-300">—</span>}
                             </td>
                           )}
+                          {showHealthCols && healthCells(sizeGroupIds(ss).map((id) => `plot:${id}`))}
                           <td className="px-3 py-2 text-gray-700">
                             {ss.plantedDate ? fmtReadiness(ss.plantedDate) : <span className="text-gray-300">—</span>}
                           </td>
@@ -5601,16 +5770,18 @@ export default function SharedPropertyMap({
                                   )
                                 })()}
                               </td>
-                              {showInvHeight && (
+                              {showHeightCol && (
                                 <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
                                   {fmtInvHeight(sizeAvg(g.plotIds, 'height')) ?? ''}
                                 </td>
                               )}
-                              {showInvCaliper && (
+                              {hasSpeciesLines && <td className="px-3 py-1.5" />}
+                              {showCaliperCol && (
                                 <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
                                   {fmtInvCaliper(sizeAvg(g.plotIds, 'caliper_in')) ?? ''}
                                 </td>
                               )}
+                              {showHealthCols && healthCells(g.plotIds.map((id) => `plot:${id}`), true)}
                               <td className="px-3 py-1.5 text-xs text-gray-500">
                                 {g.plantedDate ? fmtReadiness(g.plantedDate) : ''}
                               </td>
@@ -5640,6 +5811,120 @@ export default function SharedPropertyMap({
                                   </span>
                                 )}
                               </td>
+                            </tr>
+                          ))}
+                      </Fragment>
+                    )
+                  })}
+                  {hasSpeciesLines && (
+                    <tr className="bg-[#eef5ef]">
+                      <td colSpan={invColCount} className="px-3 py-2 text-xs text-[#144733]">
+                        <div className="sticky left-3 max-w-[calc(100vw-1.5rem)]">
+                        <span className="font-semibold">Species boxes, PLNT staff only.</span> Named from photos and
+                        unconfirmed unless marked. These are the same plants as any plots listed above, so don&apos;t add
+                        the two together.{showHealthCols && ' A plant without a health flag is not proven healthy: some stock can’t be judged from photos.'}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {speciesLines.map((l) => {
+                    const expanded = invExpanded.has(l.key)
+                    const none = <span className="text-gray-300">—</span>
+                    return (
+                      <Fragment key={l.key}>
+                        <tr
+                          data-testid="species-line"
+                          className="group hover:bg-gray-50 cursor-pointer"
+                          onClick={() =>
+                            setInvExpanded((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(l.key)) next.delete(l.key)
+                              else next.add(l.key)
+                              return next
+                            })
+                          }
+                        >
+                          <td className="px-3 py-2 text-gray-900">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ChevronRight
+                                className={`h-3.5 w-3.5 shrink-0 transition ${
+                                  expanded ? 'text-green-700 rotate-90' : 'text-gray-400 group-hover:text-green-700'
+                                }`}
+                              />
+                              <span>
+                                {l.common || l.botanical}
+                                {l.common && l.common !== l.botanical && <span className="ml-1.5 text-xs italic text-gray-500">{l.botanical}</span>}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-gray-700">
+                            {l.botanical === 'No plant seen' ? none : containerName(l.can)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums font-semibold text-gray-900">
+                            {l.count.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.height) ?? none}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.width) ?? none}</td>
+                          {showCaliperCol && (
+                            <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                              {l.caliper != null ? `${l.caliper.toFixed(1)} in` : none}
+                            </td>
+                          )}
+                          {showHealthCols && healthCells(l.boxes.map((b) => `box:${b.label}`))}
+                          <td className="px-3 py-2">{none}</td>
+                          <td className="px-3 py-2">{none}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                showSpeciesOnMap(l.boxes.map((b) => b.label))
+                              }}
+                              className="inline-flex items-center text-gray-400 hover:text-green-700 p-0.5"
+                              title={`Show on map${l.boxes.length > 1 ? ` · ${l.boxes.length} boxes` : ''}`}
+                              aria-label="Show on map"
+                            >
+                              <Crosshair className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                        {expanded &&
+                          l.boxes.map((b) => (
+                            <tr
+                              key={b.label}
+                              className={
+                                selectedSpecies === b.label
+                                  ? 'bg-[#eef5ef] font-semibold shadow-[inset_3px_0_0_#144733]'
+                                  : 'bg-gray-50/60'
+                              }
+                            >
+                              <td className="px-3 py-1.5 pl-9 text-xs">
+                                <button
+                                  onClick={() => showSpeciesOnMap([b.label])}
+                                  className="inline-flex items-center gap-1 text-gray-500 hover:text-green-700"
+                                  title="Show this box on the map"
+                                >
+                                  <Crosshair className="h-3 w-3 shrink-0" />
+                                  Bay {b.bay} · box {b.label}
+                                  {speciesNamed(b) && (
+                                    <span className="text-gray-400">
+                                      · {b.named_by ? `named by ${b.named_by}` : `${b.confidence.toLowerCase()} confidence`}
+                                    </span>
+                                  )}
+                                </button>
+                              </td>
+                              <td className="px-3 py-1.5" />
+                              <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
+                                {b.counted_plants.toLocaleString()}
+                              </td>
+                              <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">{inchesText(b.height_in)}</td>
+                              <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">{inchesText(b.width_in)}</td>
+                              {showCaliperCol && (
+                                <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
+                                  {b.caliper_in != null ? `${b.caliper_in.toFixed(1)} in` : ''}
+                                </td>
+                              )}
+                              {showHealthCols && healthCells([`box:${b.label}`], true)}
+                              <td colSpan={3} />
                             </tr>
                           ))}
                       </Fragment>
