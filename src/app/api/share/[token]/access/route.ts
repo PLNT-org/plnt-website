@@ -51,7 +51,8 @@ interface StoredFlight {
   site_label?: string | null // shown under the share title while this flight is open
   order?: number // dropdown position (ascending); flights without one sort by date after
   // Documents for this flight (e.g. a health report PDF), opened from the share header.
-  reports?: { title: string; path: string }[]
+  // `emails`: only these viewers get the document. Absent = everyone on the share; empty = nobody.
+  reports?: { title: string; path: string; emails?: string[] }[]
   tiles_prefix?: string // borrow another share's tiles: '<shareId>/<flightKey>' or '<shareId>' (legacy)
 }
 
@@ -230,10 +231,15 @@ export async function POST(
       return { ...base, url: await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.storage_path, SIGNED_URL_TTL) }
     }
 
+    // A report can be limited to named viewers (staff review before a client sees it). As with sizes,
+    // an empty list means nobody.
+    const canSeeReport = (r: { emails?: string[] }) =>
+      !r.emails || r.emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
+
     // A report whose file can't be signed is left out rather than failing the whole share.
     const resolveReports = async (reports: StoredFlight['reports']) => {
       const out: { title: string; url: string }[] = []
-      for (const r of reports || []) {
+      for (const r of (reports || []).filter(canSeeReport)) {
         try {
           out.push({ title: r.title, url: await getSignedUrl(BUCKETS.PROPERTY_SHARES, r.path, SIGNED_URL_TTL) })
         } catch {
