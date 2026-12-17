@@ -3643,10 +3643,10 @@ export default function SharedPropertyMap({
       ? ss.blocks.reduce((sum, b) => sum + (groupCount(b) ?? 0), 0)
       : null
 
-  // Average height / caliper for an inventory line, from the flight's plot size file. Shown only on a
+  // Average height / width / caliper for an inventory line, from the flight's plot size file. Shown only on a
   // flight that lists its species bays (inventory_bays, e.g. tree blocks) and only when a line has one.
   // A line over several plots averages them weighted by each plot's count.
-  const sizeAvg = (ids: string[], field: 'height' | 'caliper_in'): number | null => {
+  const sizeAvg = (ids: string[], field: 'height' | 'width' | 'caliper_in'): number | null => {
     let sum = 0
     let w = 0
     for (const id of ids) {
@@ -3711,6 +3711,7 @@ export default function SharedPropertyMap({
     ]
     const rows: (string | number)[][] = inventoryGroups.map((g) => {
       const h = sizeAvg(g.plotIds, 'height')
+      const wd = sizeAvg(g.plotIds, 'width')
       const c = sizeAvg(g.plotIds, 'caliper_in')
       return [
         g.species || '',
@@ -3718,7 +3719,7 @@ export default function SharedPropertyMap({
         groupCount(g) ?? '',
         groupCount(g) == null ? '' : countSource(g.plotIds),
         ...(showHeightCol ? [h == null ? '' : sizeUnit === 'ft' ? Math.round(h * 10) / 10 : Math.round(h)] : []),
-        ...(hasSpeciesLines ? [''] : []),
+        ...(hasSpeciesLines ? [wd == null ? '' : Math.round(wd)] : []),
         ...(showCaliperCol ? [c == null ? '' : Math.round(c * 100) / 100] : []),
         g.block != null ? g.block : g.bay ? `Bay ${g.bay}` : '',
         g.plantedDate ? fmtReadiness(g.plantedDate) : '',
@@ -5715,7 +5716,11 @@ export default function SharedPropertyMap({
                               {fmtInvHeight(sizeAvg(sizeGroupIds(ss), 'height')) ?? <span className="text-gray-300">—</span>}
                             </td>
                           )}
-                          {hasSpeciesLines && <td className="px-3 py-2 text-right text-gray-300">—</td>}
+                          {hasSpeciesLines && (
+                            <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                              {fmtInvHeight(sizeAvg(sizeGroupIds(ss), 'width')) ?? <span className="text-gray-300">—</span>}
+                            </td>
+                          )}
                           {showCaliperCol && (
                             <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                               {fmtInvCaliper(sizeAvg(sizeGroupIds(ss), 'caliper_in')) ?? <span className="text-gray-300">—</span>}
@@ -5793,7 +5798,11 @@ export default function SharedPropertyMap({
                                   {fmtInvHeight(sizeAvg(g.plotIds, 'height')) ?? ''}
                                 </td>
                               )}
-                              {hasSpeciesLines && <td className="px-3 py-1.5" />}
+                              {hasSpeciesLines && (
+                                <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
+                                  {fmtInvHeight(sizeAvg(g.plotIds, 'width')) ?? ''}
+                                </td>
+                              )}
                               {showCaliperCol && (
                                 <td className="px-3 py-1.5 text-right tabular-nums text-xs text-gray-600">
                                   {fmtInvCaliper(sizeAvg(g.plotIds, 'caliper_in')) ?? ''}
@@ -5849,6 +5858,12 @@ export default function SharedPropertyMap({
                   {speciesLines.map((l) => {
                     const expanded = invExpanded.has(l.key)
                     const none = <span className="text-gray-300">—</span>
+                    // Unidentified boxes are different plants, so the line has no average; each box has its own size.
+                    const varies = (
+                      <span className="text-xs text-gray-500" title="Different plants. Open the line to see the size of each.">
+                        varies
+                      </span>
+                    )
                     return (
                       <Fragment key={l.key}>
                         <tr
@@ -5882,8 +5897,12 @@ export default function SharedPropertyMap({
                           <td className="px-3 py-2 text-right tabular-nums font-semibold text-gray-900">
                             {l.count.toLocaleString()}
                           </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.height) ?? none}</td>
-                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.width) ?? none}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                            {inchesText(l.height) ?? (l.boxes.some((b) => b.height_in != null) ? varies : none)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">
+                            {inchesText(l.width) ?? (l.boxes.some((b) => b.width_in != null) ? varies : none)}
+                          </td>
                           {showCaliperCol && (
                             <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                               {l.caliper != null ? `${l.caliper.toFixed(1)} in` : none}
