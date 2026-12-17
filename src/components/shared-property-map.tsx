@@ -277,6 +277,11 @@ type SpeciesBoxProps = {
   what_shows: string
   can: string
   counted_plants: number
+  // Middle value in the box, inches, plant only. Left out where the photos don't give one.
+  height_in?: number
+  width_in?: number
+  caliper_in?: number
+  size_note?: string
 }
 type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
 const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
@@ -2561,6 +2566,7 @@ export default function SharedPropertyMap({
           fillOpacity: speciesNamed(p) ? 0.15 : 0.03,
         }
       )
+      const inches = (v?: number) => (v == null ? '' : Math.round(v) >= 1 ? `${Math.round(v)} in` : 'under 1 in')
       const row = (k: string, v: string) => (v ? `<div style="margin-top:2px;"><strong>${k}:</strong> ${escapeHtml(v)}</div>` : '')
       poly.bindPopup(
         `<div style="font-size:12px;line-height:1.4;">` +
@@ -2570,8 +2576,12 @@ export default function SharedPropertyMap({
           row('What shows', p.what_shows) +
           row('Could also be', p.could_also_be) +
           row('Container', p.can) +
+          row('Avg height', inches(p.height_in)) +
+          row('Avg width', inches(p.width_in)) +
+          row('Avg caliper', p.caliper_in != null ? `${p.caliper_in.toFixed(1)} in` : '') +
           `<div style="margin-top:2px;"><strong>Plants:</strong> ${p.counted_plants.toLocaleString()}</div>` +
           `<div style="margin-top:4px;color:#6b7280;">Bay ${escapeHtml(p.bay)} · box ${escapeHtml(p.label)} · named from photos, not confirmed</div>` +
+          (p.size_note ? `<div style="margin-top:2px;color:#6b7280;">Sizes: ${escapeHtml(p.size_note)}</div>` : '') +
           `</div>`,
         { maxWidth: 260 }
       )
