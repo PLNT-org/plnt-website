@@ -2585,6 +2585,10 @@ export default function SharedPropertyMap({
           `</div>`,
         { maxWidth: 260 }
       )
+      // The open box is picked out along its own edges.
+      const base = { color, weight: speciesNamed(p) ? 2 : 1, dashArray: speciesNamed(p) ? undefined : '4 4', fillOpacity: speciesNamed(p) ? 0.15 : 0.03 }
+      poly.on('popupopen', () => poly.setStyle({ color: '#ffffff', weight: 4, dashArray: undefined, fillOpacity: 0.3 }).bringToFront())
+      poly.on('popupclose', () => poly.setStyle(base))
       poly.addTo(group)
       return { poly, p, labelled: null as boolean | null }
     })
@@ -3757,6 +3761,8 @@ export default function SharedPropertyMap({
         .plnt-plot-label { background: transparent; border: none; box-shadow: none; padding: 0; margin: 0; overflow: visible; pointer-events: none; }
         .plnt-plot-label::before { display: none; }
         .plnt-label-inner { display: inline-block; white-space: nowrap; transform-origin: center center; color: #fff; font-weight: 700; line-height: 1; text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.85); pointer-events: none; }
+        /* A clicked shape takes focus, and the browser rings its north-up bounding box rather than its outline. */
+        .leaflet-container path.leaflet-interactive:focus { outline: none; }
         .plnt-species-label { background: rgba(0, 0, 0, 0.6); border: none; box-shadow: none; color: #fff; font-size: 11px; font-weight: 600; padding: 0 4px; pointer-events: none; }
         .plnt-target { background: transparent; border: none; }
         .plnt-target-pin { display: flex; align-items: center; justify-content: center; border-radius: 9999px;
