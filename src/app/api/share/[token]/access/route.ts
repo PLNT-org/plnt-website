@@ -21,6 +21,7 @@ interface StoredLayer {
   plant_count?: number
   points_path?: string
   health_path?: string // flagged plants ([[lat,lng,kind,reason],...]) next to points.json
+  species_boxes_path?: string // GeoJSON of blocks named by eye from the photos, unconfirmed. Only ever sent to PLNT staff.
   plot_size_path?: string // average plant size per plot ({unit, plots: {plotId: {height, width, ...}}})
   // List this flight's published bays that carry a species in the inventory (e.g. tree species blocks).
   inventory_bays?: boolean
@@ -188,6 +189,14 @@ export async function POST(
             out.healthUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.health_path, SIGNED_URL_TTL)
           } catch {
             // No health file — dots just stay green.
+          }
+        }
+        // Unconfirmed names: staff only, whatever else the viewer may see on this link.
+        if (layer.species_boxes_path && viewerIsStaff) {
+          try {
+            out.speciesBoxesUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.species_boxes_path, SIGNED_URL_TTL)
+          } catch {
+            // No species file: the map just doesn't offer the boxes.
           }
         }
         if (layer.plot_size_path) {
