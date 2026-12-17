@@ -796,6 +796,12 @@ export default function SharedPropertyMap({
   const tourGuideRef = useRef<L.LatLng[] | null>(null)
   const tourGuideKeyRef = useRef('')
   const tourSeenKey = `plnt-tour-seen:${token}`
+  // Both halves of the one species switch, so a walkthrough's "turn on Species" step starts from off.
+  const turnSpeciesOff = () => {
+    setAnnot((p) => ({ ...p, species: false }))
+    setShowSpeciesBoxes(false)
+    setSelectedSpecies(null)
+  }
 
   useEffect(() => {
     if (!data.tourUrl) return
@@ -822,7 +828,7 @@ export default function SharedPropertyMap({
           if (t.mode === 'pills') {
             // Same clean start as the Walkthrough button (pills mode has no intro card).
             setPanelOpen(false)
-            setAnnot((p) => ({ ...p, species: false }))
+            turnSpeciesOff()
             setTourStep(0)
           } else setTourStep(-1)
         }
@@ -924,7 +930,7 @@ export default function SharedPropertyMap({
     if (tour?.mode === 'pills') {
       if (isDrawing) cancelDrawing()
       setPanelOpen(false)
-      setAnnot((p) => ({ ...p, species: false }))
+      turnSpeciesOff()
       setInvOpen(false)
       setSelectedBayId(null) // an open bay card would skip a "click this bay" step
       setTourStep(0)
