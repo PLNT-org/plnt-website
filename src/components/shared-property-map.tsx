@@ -282,12 +282,19 @@ type SpeciesBoxProps = {
   width_in?: number
   caliper_in?: number
   size_note?: string
+  named_by?: string // who gave the name, when a person did; otherwise it was read from the photos
 }
 type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
 const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
 // Same marks as the printed species map: none = high, ? = probable, ?? = a guess to check.
 const speciesName = (p: SpeciesBoxProps) =>
   (p.common || p.botanical) + (p.confidence === 'Medium' ? ' ?' : p.confidence === 'Low' ? ' ??' : '')
+// '#15' = 15 gallon. The growers' lists write box sizes as a bare 24, 36 or 48 (inches).
+const containerName = (can: string) => {
+  const n = can.replace('#', '')
+  if (['24', '36', '48'].includes(n)) return `${n}-inch box`
+  return /^\d+$/.test(n) ? `${n} gallon` : n === 'box' ? 'Wooden box' : n
+}
 const speciesColor = (p: SpeciesBoxProps) => {
   if (!speciesNamed(p)) return '#d1d5db'
   let h = 0
@@ -543,6 +550,9 @@ export default function SharedPropertyMap({
   // Species boxes (staff only). Off until asked for: while shown they take the clicks from the bays under them.
   const [speciesBoxes, setSpeciesBoxes] = useState<SpeciesBoxFile | null>(null)
   const [showSpeciesBoxes, setShowSpeciesBoxes] = useState(false)
+  // The species box whose card is open, by its label, and the drawn boxes so it can be highlighted.
+  const [selectedSpecies, setSelectedSpecies] = useState<string | null>(null)
+  const speciesPolysRef = useRef<Map<string, { poly: L.Polygon; base: L.PathOptions }>>(new Map())
   // Average plant size per plot for this flight, measured from the imagery (PLNT publishes the file).
   const [plotSizes, setPlotSizes] = useState<PlotSizeFile | null>(null)
   // True while the map is zoomed out too far to draw single plants (see dotStyle).
@@ -709,7 +719,10 @@ export default function SharedPropertyMap({
   // On a phone, opening the inventory closes an open bay panel, which would otherwise sit over the
   // drawer. On a wider screen the panel moves up above the drawer and stays open.
   useEffect(() => {
-    if (invOpen && window.innerWidth < 640) setSelectedBayId(null)
+    if (invOpen && window.innerWidth < 640) {
+      setSelectedBayId(null)
+      setSelectedSpecies(null)
+    }
     else setDlMenuOpen(false)
   }, [invOpen])
 
@@ -1122,6 +1135,7 @@ export default function SharedPropertyMap({
   const speciesBoxesUrl = rgbLayer?.speciesBoxesUrl
   useEffect(() => {
     setSpeciesBoxes(null)
+    setSelectedSpecies(null)
     if (!speciesBoxesUrl) return
     let cancelled = false
     fetch(speciesBoxesUrl)
@@ -2551,6 +2565,7 @@ export default function SharedPropertyMap({
     const map = mapRef.current
     if (!map || !speciesBoxes || !showSpeciesBoxes || !rgbOn) return
     const group = L.layerGroup().addTo(map)
+    const polys = speciesPolysRef.current
     const boxes = speciesBoxes.features.map((f) => {
       const p = f.properties
       const color = speciesColor(p)
@@ -2566,29 +2581,20 @@ export default function SharedPropertyMap({
           fillOpacity: speciesNamed(p) ? 0.15 : 0.03,
         }
       )
-      const inches = (v?: number) => (v == null ? '' : Math.round(v) >= 1 ? `${Math.round(v)} in` : 'under 1 in')
-      const row = (k: string, v: string) => (v ? `<div style="margin-top:2px;"><strong>${k}:</strong> ${escapeHtml(v)}</div>` : '')
-      poly.bindPopup(
-        `<div style="font-size:12px;line-height:1.4;">` +
-          `<div style="font-weight:700;font-size:13px;">${escapeHtml(p.common || p.botanical)}</div>` +
-          (p.common ? `<div style="font-style:italic;">${escapeHtml(p.botanical)}</div>` : '') +
-          row('Confidence', speciesNamed(p) ? p.confidence : '') +
-          row('What shows', p.what_shows) +
-          row('Could also be', p.could_also_be) +
-          row('Container', p.can) +
-          row('Avg height', inches(p.height_in)) +
-          row('Avg width', inches(p.width_in)) +
-          row('Avg caliper', p.caliper_in != null ? `${p.caliper_in.toFixed(1)} in` : '') +
-          `<div style="margin-top:2px;"><strong>Plants:</strong> ${p.counted_plants.toLocaleString()}</div>` +
-          `<div style="margin-top:4px;color:#6b7280;">Bay ${escapeHtml(p.bay)} · box ${escapeHtml(p.label)} · named from photos, not confirmed</div>` +
-          (p.size_note ? `<div style="margin-top:2px;color:#6b7280;">Sizes: ${escapeHtml(p.size_note)}</div>` : '') +
-          `</div>`,
-        { maxWidth: 260 }
-      )
-      // The open box is picked out along its own edges.
-      const base = { color, weight: speciesNamed(p) ? 2 : 1, dashArray: speciesNamed(p) ? undefined : '4 4', fillOpacity: speciesNamed(p) ? 0.15 : 0.03 }
-      poly.on('popupopen', () => poly.setStyle({ color: '#ffffff', weight: 4, dashArray: undefined, fillOpacity: 0.3 }).bringToFront())
-      poly.on('popupclose', () => poly.setStyle(base))
+      const base: L.PathOptions = {
+        color,
+        weight: speciesNamed(p) ? 2 : 1,
+        dashArray: speciesNamed(p) ? undefined : '4 4',
+        fillOpacity: speciesNamed(p) ? 0.15 : 0.03,
+      }
+      polys.set(p.label, { poly, base })
+      poly.on('click', () => {
+        setSelectedBayId(null)
+        setOrdersOpen(false)
+        // A phone has no room for both the card and the inventory.
+        if (window.innerWidth < 640) setInvOpen(false)
+        setSelectedSpecies(p.label)
+      })
       poly.addTo(group)
       return { poly, p, labelled: null as boolean | null }
     })
@@ -2611,8 +2617,26 @@ export default function SharedPropertyMap({
     return () => {
       map.off('zoomend', label)
       map.removeLayer(group)
+      polys.clear()
     }
   }, [speciesBoxes, showSpeciesBoxes, rgbOn, editingCount, isDrawing])
+
+  // The card closes when its box goes off the map or a bay is opened instead.
+  useEffect(() => {
+    if (!showSpeciesBoxes || !rgbOn || editingCount || isDrawing || selectedBayId) setSelectedSpecies(null)
+  }, [showSpeciesBoxes, rgbOn, editingCount, isDrawing, selectedBayId])
+  // Pick out the open box along its own edges.
+  useEffect(() => {
+    const hit = selectedSpecies ? speciesPolysRef.current.get(selectedSpecies) : undefined
+    if (!hit) return
+    hit.poly.setStyle({ color: '#ffffff', weight: 4, dashArray: undefined, fillOpacity: 0.3 }).bringToFront()
+    return () => {
+      hit.poly.setStyle(hit.base)
+    }
+  }, [selectedSpecies])
+  const speciesCard = selectedSpecies
+    ? speciesBoxes?.features.find((f) => f.properties.label === selectedSpecies)?.properties ?? null
+    : null
 
   // Frame a bay and select it (from the orders sheet).
   const goToBay = useCallback(
@@ -4843,6 +4867,79 @@ export default function SharedPropertyMap({
               </span>
             </>
           )}
+        </div>
+      )}
+
+      {/* Species card: one species box's container, plant count and sizes (PLNT staff only) */}
+      {speciesCard && !ordersOpen && (
+        <div
+          data-testid="species-card"
+          className="absolute z-[1160] left-3 right-3 bottom-14 max-h-[60%] sm:bottom-auto sm:right-auto sm:top-20 sm:w-[22rem] sm:max-h-[calc(100%-9rem)] overflow-y-auto rounded-xl bg-white shadow-xl border border-gray-200 pb-4"
+          style={invOpen ? { maxHeight: `calc(${100 - Math.round(invFrac * 100)}% - 6rem)` } : undefined}
+        >
+          <div className="px-4 pt-2">
+            <button
+              onClick={() => setSelectedSpecies(null)}
+              className="inline-flex items-center gap-1 min-h-[36px] text-[13px] font-semibold text-[#144733] hover:underline"
+              aria-label="Close species card"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Back to map
+            </button>
+          </div>
+          <div className="px-4">
+            <div className="text-[13px] font-semibold text-gray-500">
+              Bay {speciesCard.bay} · box {speciesCard.label}
+            </div>
+            <div className="text-xl font-bold text-gray-900 leading-tight">{speciesCard.common || speciesCard.botanical}</div>
+            {speciesCard.common && <div className="text-sm italic text-gray-600">{speciesCard.botanical}</div>}
+            {speciesNamed(speciesCard) && (
+              <div className="mt-2 text-[12px] text-gray-600">
+                {speciesCard.named_by
+                  ? `Named by ${speciesCard.named_by}`
+                  : `${speciesCard.confidence} confidence, named from photos, not confirmed`}
+              </div>
+            )}
+          </div>
+          {(() => {
+            const inches = (v?: number) => (v == null ? '—' : Math.round(v) >= 1 ? `${Math.round(v)} in` : 'under 1 in')
+            const tiles: [string, string][] = [
+              [speciesCard.confidence === 'None' ? 'Counted points' : 'Plants', speciesCard.counted_plants.toLocaleString()],
+            ]
+            if (speciesCard.botanical !== 'No plant seen') tiles.unshift(['Container', containerName(speciesCard.can)])
+            if (speciesCard.confidence !== 'None') {
+              tiles.push(['Avg height', inches(speciesCard.height_in)], ['Avg width', inches(speciesCard.width_in)])
+              // Caliper is only read on trees with a visible trunk.
+              if (speciesCard.caliper_in != null) tiles.push(['Avg caliper', `${speciesCard.caliper_in.toFixed(1)} in`])
+            }
+            const details = [
+              ['What shows', speciesCard.what_shows],
+              ['Could also be', speciesCard.could_also_be],
+            ].filter(([, v]) => v)
+            return (
+              <>
+                <div className="grid grid-cols-2 gap-2 px-4 mt-3">
+                  {tiles.map(([k, v]) => (
+                    <div key={k} className="rounded-lg bg-[#f6f6f3] px-3 py-2">
+                      <div className="text-[11px] text-gray-500">{k}</div>
+                      <div className="text-lg font-bold text-[#144733] tabular-nums leading-tight">{v}</div>
+                    </div>
+                  ))}
+                </div>
+                {speciesCard.size_note && (
+                  <div className="px-4 mt-2 text-[11px] text-gray-500 leading-snug">Sizes: {speciesCard.size_note}.</div>
+                )}
+                <div className="px-4 mt-2 text-sm">
+                  {details.map(([k, v]) => (
+                    <div key={k} className="py-1.5 border-t border-gray-100">
+                      <div className="text-[11px] text-gray-500">{k}</div>
+                      <div className="text-gray-900">{v}</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )
+          })()}
         </div>
       )}
 
