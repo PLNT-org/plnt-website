@@ -23,6 +23,8 @@ interface StoredLayer {
   health_path?: string // flagged plants ([[lat,lng,kind,reason],...]) next to points.json
   species_boxes_path?: string // GeoJSON of blocks named by eye from the photos, unconfirmed. Only ever sent to PLNT staff.
   plot_size_path?: string // average plant size per plot ({unit, plots: {plotId: {height, width, ...}}})
+  // Optional: only these viewer emails receive the sizes. Absent = everyone on the share.
+  plot_size_emails?: string[]
   // List this flight's published bays that carry a species in the inventory (e.g. tree species blocks).
   inventory_bays?: boolean
   // When present, only these addresses get the health flags (staff review before a client sees them).
@@ -151,6 +153,11 @@ export async function POST(
       !layer.health_emails?.length ||
       layer.health_emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
 
+    // And average plant sizes. An empty list means nobody, so a bad edit can't open them to clients.
+    const canSeePlotSizes = (layer: StoredLayer) =>
+      !layer.plot_size_emails ||
+      layer.plot_size_emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
+
     // Resolve a stored layer into client-ready URLs for a given flight.
     const resolveLayer = async (flightKey: string, layer: StoredLayer, tilesPrefix?: string) => {
       const base = {
@@ -199,7 +206,7 @@ export async function POST(
             // No species file: the map just doesn't offer the boxes.
           }
         }
-        if (layer.plot_size_path) {
+        if (layer.plot_size_path && canSeePlotSizes(layer)) {
           try {
             out.plotSizeUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.plot_size_path, SIGNED_URL_TTL)
           } catch {
