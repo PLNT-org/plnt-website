@@ -4886,8 +4886,8 @@ export default function SharedPropertyMap({
               },
             ]
             if (sz?.height != null) tiles.push({ label: 'Avg height', value: whole(sz.height), sub: read })
+            if (sz?.width != null) tiles.push({ label: 'Avg width', value: whole(sz.width), sub: read })
             if (sz?.caliper_in != null) tiles.push({ label: 'Avg caliper', value: `${sz.caliper_in.toFixed(2)} in`, sub: '' })
-            else if (sz?.width != null) tiles.push({ label: 'Avg width', value: whole(sz.width), sub: read })
             const details: [string, string][] = []
             if (selectedBay.size != null) details.push(['Container', `${selectedBay.size}-Gallon`])
             if (selectedBay.readinessDate) details.push(['Ready', fmtReadiness(selectedBay.readinessDate)])
@@ -4895,7 +4895,7 @@ export default function SharedPropertyMap({
             if (selectedBay.block != null) details.push(['Block', String(selectedBay.block)])
             return (
               <>
-                <div className="grid gap-2 px-4 mt-3" style={{ gridTemplateColumns: `repeat(${tiles.length}, minmax(0, 1fr))` }}>
+                <div className="grid gap-2 px-4 mt-3" style={{ gridTemplateColumns: `repeat(${tiles.length > 3 ? 2 : tiles.length}, minmax(0, 1fr))` }}>
                   {tiles.map((t) => (
                     <div key={t.label} className="rounded-lg bg-[#f6f6f3] px-3 py-2">
                       <div className="text-[11px] text-gray-500">{t.label}</div>
