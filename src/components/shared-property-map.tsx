@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { Layers, X, Maximize2, Minimize2, RotateCcw, Leaf, Pencil, Trash2, Check, ChevronUp, ChevronRight, ChevronLeft, Crosshair, Link2, Table2, Download, ChevronDown, FileSpreadsheet, FileText, MousePointerClick, Square, Lasso, Flag, LocateFixed, Navigation, Footprints, ClipboardList, Eye } from 'lucide-react'
@@ -796,6 +796,12 @@ export default function SharedPropertyMap({
   const tourGuideRef = useRef<L.LatLng[] | null>(null)
   const tourGuideKeyRef = useRef('')
   const tourSeenKey = `plnt-tour-seen:${token}`
+  // Both halves of the one species switch, so a walkthrough's "turn on Species" step starts from off.
+  const turnSpeciesOff = () => {
+    setAnnot((p) => ({ ...p, species: false }))
+    setShowSpeciesBoxes(false)
+    setSelectedSpecies(null)
+  }
 
   useEffect(() => {
     if (!data.tourUrl) return
@@ -822,7 +828,7 @@ export default function SharedPropertyMap({
           if (t.mode === 'pills') {
             // Same clean start as the Walkthrough button (pills mode has no intro card).
             setPanelOpen(false)
-            setAnnot((p) => ({ ...p, species: false }))
+            turnSpeciesOff()
             setTourStep(0)
           } else setTourStep(-1)
         }
@@ -924,7 +930,7 @@ export default function SharedPropertyMap({
     if (tour?.mode === 'pills') {
       if (isDrawing) cancelDrawing()
       setPanelOpen(false)
-      setAnnot((p) => ({ ...p, species: false }))
+      turnSpeciesOff()
       setInvOpen(false)
       setSelectedBayId(null) // an open bay card would skip a "click this bay" step
       setTourStep(0)
@@ -1006,8 +1012,9 @@ export default function SharedPropertyMap({
     // swallows clicks on anything under it. Bays and viewer plots get their own
     // panes above it so they stay clickable; plots sit above bays.
     map.createPane('bays').style.zIndex = '410'
-    map.createPane('species').style.zIndex = '415'
     map.createPane('plots').style.zIndex = '420'
+    // Species boxes take the click from a species plot drawn over the same plants.
+    map.createPane('species').style.zIndex = '425'
     // The walkthrough's block outline sits above both, and never takes clicks.
     const tourPane = map.createPane('tour')
     tourPane.style.zIndex = '430'
@@ -1214,13 +1221,15 @@ export default function SharedPropertyMap({
   const canEditCount = isEditor && !!rgbLayer?.pointsUrl && !!data.accessToken
   const showCount = !!visible['rgb'] && (typeof rgbLayer?.plant_count === 'number' || hasEdits)
 
+  // With the plant markers off, the flagged plants can still be shown on their own.
+  const showDots = showPoints || (showHealth && !!rgbLayer?.healthUrl)
   // Per-plant dots, tied to RGB visibility + the markers toggle. Fetch the
   // [lat,lng] list once, build the canvas marker group once, then just add/
   // remove it from the map as the toggles change.
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    const wantPoints = !!visible['rgb'] && showPoints && !!rgbLayer?.pointsUrl
+    const wantPoints = !!visible['rgb'] && showDots && !!rgbLayer?.pointsUrl
     let cancelled = false
 
     const ensure = async () => {
@@ -1290,13 +1299,14 @@ export default function SharedPropertyMap({
         const baseMarkers = new Map<string, L.CircleMarker>()
         for (const [lat, lng] of pointsDataRef.current!) {
           const key = ptKey(lat, lng)
+          if (!showPoints && !healthDataRef.current?.has(key)) continue
           const m = makeDot(lat, lng, false)
           baseMarkers.set(key, m)
           if (!hidden.has(key)) m.addTo(group)
         }
         const addMarkers = new Map<string, L.CircleMarker>()
         for (const a of edits) {
-          if (a.kind !== 'add') continue
+          if (a.kind !== 'add' || !showPoints) continue
           const m = makeDot(a.lat, a.lng, true)
           addMarkers.set(a.id, m)
           m.addTo(group)
@@ -1305,7 +1315,8 @@ export default function SharedPropertyMap({
         baseMarkersRef.current = baseMarkers
         addMarkersRef.current = addMarkers
         hiddenKeysRef.current = hidden
-        makeAddDotRef.current = (lat, lng) => {
+        // Edits apply to the full set of markers only; the flags-only view is rebuilt when it changes.
+        makeAddDotRef.current = !showPoints ? null : (lat, lng) => {
           const st = dotStyle(map.getZoom(), map.getCenter().lat)
           return makeDot(lat, lng, true, { radius: st.radius, weight: st.weight, fillOpacity: st.fillOpacity })
         }
@@ -1326,7 +1337,7 @@ export default function SharedPropertyMap({
     return () => {
       cancelled = true
     }
-  }, [visible, showPoints, rgbLayer, showHealth])
+  }, [visible, showPoints, showDots, rgbLayer, showHealth])
 
   // Apply edits to the built dot layer one marker at a time: hide/show detected dots and add/remove
   // viewer-added ones, so a click redraws one dot rather than rebuilding tens of thousands.
@@ -1383,7 +1394,7 @@ export default function SharedPropertyMap({
     const map = mapRef.current
     if (!map) return
     let last = ''
-    const wantPoints = !!visible['rgb'] && showPoints && !!rgbLayer?.pointsUrl
+    const wantPoints = !!visible['rgb'] && showDots && !!rgbLayer?.pointsUrl
     const apply = () => {
       const group = pointsLayerRef.current
       if (!group || !wantPoints) {
@@ -1411,7 +1422,7 @@ export default function SharedPropertyMap({
     return () => {
       map.off('zoomend', apply)
     }
-  }, [visible, showPoints, rgbLayer])
+  }, [visible, showDots, rgbLayer])
 
   // ---- Field mode ----------------------------------------------------------
 
@@ -2726,6 +2737,7 @@ export default function SharedPropertyMap({
     if (!map || !rings.length) return
     setVisible((v) => ({ ...v, rgb: true }))
     setShowSpeciesBoxes(true)
+    setAnnot((p) => ({ ...p, species: true })) // the one species switch covers drawn species plots too
     setSelectedBayId(null)
     setSelectedSpecies(labels.length === 1 ? labels[0] : null)
     const size = map.getSize()
@@ -3939,6 +3951,35 @@ export default function SharedPropertyMap({
 
   const allLoading = data.layers.length > 0 && Object.keys(ready).length < data.layers.filter((l) => l.tilesUrl).length
 
+  // One line of the Layers panel: a single checkbox, the layer's name, a short note under it, and an action.
+  const showPhoto = () => setVisible((p) => ({ ...p, rgb: true }))
+  const layerRow = (o: {
+    title: string
+    checked: boolean
+    onChange: (on: boolean) => void
+    note?: ReactNode
+    action?: ReactNode
+    tip?: string
+    tour?: string
+  }) => (
+    <div className="flex items-start gap-2 rounded px-2 py-2 hover:bg-gray-50">
+      <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0" title={o.tip}>
+        <input
+          type="checkbox"
+          checked={o.checked}
+          onChange={(e) => o.onChange(e.target.checked)}
+          className="mt-0.5 h-4 w-4 shrink-0 rounded border-gray-300 accent-[#144733]"
+          data-tour={o.tour}
+        />
+        <span className="min-w-0">
+          <span className="block text-sm font-semibold leading-5 text-gray-900">{o.title}</span>
+          {o.note && <span className="block pt-0.5 text-xs text-gray-600">{o.note}</span>}
+        </span>
+      </label>
+      {o.action}
+    </div>
+  )
+
   return (
     <div ref={rootRef} className="relative h-full w-full">
       <style>{`
@@ -4240,7 +4281,7 @@ export default function SharedPropertyMap({
       {/* Layer controls — collapsible */}
       <div className="absolute top-3 right-3 z-[1000]">
         {panelOpen ? (
-          <div className="w-56 rounded-lg bg-white shadow-lg overflow-hidden">
+          <div className="w-64 rounded-lg bg-white shadow-lg overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 border-b border-gray-100">
               <span className="text-sm font-semibold text-gray-900">Layers</span>
               {tour && tourStep == null && (
@@ -4263,214 +4304,236 @@ export default function SharedPropertyMap({
               </button>
             </div>
             <div className="p-1.5 max-h-[60vh] overflow-y-auto">
-              {data.layers.map((layer) => {
-                const meta = LAYER_META[layer.type]
-                const isOn = !!visible[layer.type]
-                return (
-                  <div key={layer.type} className="rounded p-1.5 hover:bg-gray-50">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isOn}
-                        onChange={(e) => setVisible((p) => ({ ...p, [layer.type]: e.target.checked }))}
-                        className="rounded border-gray-300"
-                      />
-                      <span className="h-3 w-3 rounded-sm shrink-0 ring-1 ring-black/10" style={swatchStyle(layer.type)} />
-                      <span className="text-sm text-gray-800 flex-1 truncate">{meta.label}</span>
-                    </label>
-                    {error[layer.type] && (
-                      <p className="text-xs text-red-600 pl-6 pt-1">Could not load this layer.</p>
-                    )}
-                    {layer.type === 'rgb' && layer.pointsUrl && isOn && (
-                      <label className="flex items-center gap-2 cursor-pointer pl-6 pt-1.5">
-                        <input
-                          type="checkbox"
-                          checked={showPoints}
-                          onChange={(e) => setShowPoints(e.target.checked)}
-                          className="rounded border-gray-300"
-                        />
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#22c55e] shrink-0 ring-1 ring-white" />
-                        <span className="text-xs text-gray-600 flex-1">
-                          Plant markers{typeof layer.plant_count === 'number' ? ` (${effectiveCount.toLocaleString()})` : ''}
-                        </span>
-                        {pointsLoading && <span className="text-[10px] text-gray-400">loading…</span>}
-                      </label>
-                    )}
-                    {layer.type === 'rgb' && isOn && showPoints && healthCounts && (
-                      <label className="flex items-center gap-2 cursor-pointer pl-6 pt-1.5">
-                        <input
-                          type="checkbox"
-                          checked={showHealth}
-                          onChange={(e) => setShowHealth(e.target.checked)}
-                          className="rounded border-gray-300"
-                        />
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#ef4444] shrink-0 ring-1 ring-white" />
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#f97316] shrink-0 ring-1 ring-white -ml-1" />
-                        <span className="text-xs text-gray-600 flex-1">
-                          Health flags ({healthCounts.stressed.toLocaleString()} stressed · {healthCounts.sparse.toLocaleString()} sparse)
-                        </span>
-                      </label>
-                    )}
-                    {layer.type === 'rgb' && isOn && speciesBoxes && (
-                      <label
-                        className="flex items-center gap-2 cursor-pointer pl-6 pt-1.5"
-                        title="Named from the photos, not confirmed on the ground. Click a box for its details and how sure the name is."
+              {data.layers.map((layer) => (
+                <Fragment key={layer.type}>
+                  {layerRow({
+                    title: LAYER_META[layer.type].label,
+                    checked: !!visible[layer.type],
+                    onChange: (on) => setVisible((p) => ({ ...p, [layer.type]: on })),
+                    // The ramp tells the index layers apart; the photo needs no swatch.
+                    note: LAYER_META[layer.type].ramp && (
+                      <span className="block h-1.5 w-16 rounded-full" style={swatchStyle(layer.type)} />
+                    ),
+                  })}
+                  {error[layer.type] && <p className="text-xs text-red-600 pl-8 pb-1">Could not load this layer.</p>}
+                </Fragment>
+              ))}
+
+              {/* What is drawn over the photo: one line and one checkbox each. Turning one on brings the photo back. */}
+              {rgbLayer?.pointsUrl && (
+                <div>
+                  {layerRow({
+                    title: 'Plant count',
+                    checked: rgbOn && showPoints,
+                    onChange: (on) => {
+                      setShowPoints(on)
+                      if (on) showPhoto()
+                    },
+                    note: (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-[#22c55e]" />
+                        {effectiveCount.toLocaleString()} plants{pointsLoading && ', loading…'}
+                      </span>
+                    ),
+                  })}
+                  {canEditCount && rgbOn && showPoints && (
+                    <div className="pl-8 pr-2 pb-1.5">
+                      <button
+                        onClick={() => (editingCount ? stopEditCount() : startEditCount())}
+                        data-tour="add-remove"
+                        className={`w-full flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium border transition-colors ${
+                          editingCount
+                            ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
+                            : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                        }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={showSpeciesBoxes}
-                          onChange={(e) => setShowSpeciesBoxes(e.target.checked)}
-                          className="rounded border-gray-300"
-                        />
-                        <Square className="h-3 w-3 text-gray-500 shrink-0" />
-                        <span className="text-xs text-gray-600 flex-1">
-                          Species map ({speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of{' '}
-                          {speciesBoxes.features.length} boxes named)
-                          {data.viewerIsStaff && !layer.speciesBoxesShared && ' · PLNT staff only'}
-                        </span>
-                      </label>
-                    )}
-                    {layer.type === 'rgb' && canEditCount && isOn && (
-                      <div className="pl-6 pt-1.5">
-                        <button
-                          onClick={() => (editingCount ? stopEditCount() : startEditCount())}
-                          data-tour="add-remove"
-                          className={`w-full flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium border transition-colors ${
-                            editingCount
-                              ? 'bg-amber-500 text-white border-amber-500 hover:bg-amber-600'
-                              : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                          }`}
-                        >
-                          {editingCount ? <Check className="h-3 w-3" /> : <Pencil className="h-3 w-3" />}
-                          {editingCount ? 'Done' : 'Add / remove plants'}
-                        </button>
-                        {editingCount && (
-                          <>
-                            {/* Tool picker: one plant at a time, or many inside a shape. */}
-                            <div className="mt-1.5 grid grid-cols-3 gap-1">
-                              {ERASE_TOOLS.map((t) => {
-                                const active = eraseTool === t.key
-                                return (
-                                  <button
-                                    key={t.label}
-                                    onClick={() => {
-                                      cancelAreaSel()
-                                      setEraseTool(t.key)
-                                    }}
-                                    title={t.title}
-                                    className={`flex flex-col items-center gap-0.5 rounded-md border px-1 py-1 text-[10px] font-medium transition-colors ${
-                                      active
-                                        ? 'border-amber-500 bg-amber-50 text-amber-700'
-                                        : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
-                                    }`}
-                                  >
-                                    <t.Icon className="h-3.5 w-3.5" />
-                                    {t.label}
-                                  </button>
-                                )
-                              })}
-                            </div>
-                            <p className="mt-1 text-[10px] leading-snug text-gray-500">
-                              {eraseTool === null && (
-                                <>
-                                  Click the map to <span className="font-medium text-amber-600">add</span> a plant;
-                                  click a dot to <span className="font-medium text-red-600">remove</span> it.
-                                </>
-                              )}
-                              {eraseTool === 'rect' && (
-                                <>
-                                  Drag a box over the plants to{' '}
-                                  <span className="font-medium text-red-600">remove</span> them all at once.
-                                </>
-                              )}
-                              {eraseTool === 'lasso' && (
-                                <>
-                                  Click around the area, then click the first point (or double-click) to close it and{' '}
-                                  <span className="font-medium text-red-600">remove</span> everything inside.
-                                </>
-                              )}
-                              {(savingPoint || pendingSaves > 0) && <span className="text-gray-400"> · saving…</span>}
-                            </p>
-                            {eraseTool === 'lasso' && lassoVerts > 0 && (
-                              <div className="mt-1 flex gap-1">
+                        {editingCount ? <Check className="h-3 w-3" /> : <Pencil className="h-3 w-3" />}
+                        {editingCount ? 'Done' : 'Add / remove plants'}
+                      </button>
+                      {editingCount && (
+                        <>
+                          {/* Tool picker: one plant at a time, or many inside a shape. */}
+                          <div className="mt-1.5 grid grid-cols-3 gap-1">
+                            {ERASE_TOOLS.map((t) => {
+                              const active = eraseTool === t.key
+                              return (
                                 <button
-                                  onClick={() => finishLassoRef.current()}
-                                  disabled={lassoVerts < 3}
-                                  className="flex-1 rounded-md bg-gray-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-black disabled:opacity-40"
+                                  key={t.label}
+                                  onClick={() => {
+                                    cancelAreaSel()
+                                    setEraseTool(t.key)
+                                  }}
+                                  title={t.title}
+                                  className={`flex flex-col items-center gap-0.5 rounded-md border px-1 py-1 text-[10px] font-medium transition-colors ${
+                                    active
+                                      ? 'border-amber-500 bg-amber-50 text-amber-700'
+                                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                                  }`}
                                 >
-                                  Finish shape
+                                  <t.Icon className="h-3.5 w-3.5" />
+                                  {t.label}
                                 </button>
-                                <button
-                                  onClick={clearEraseGeometry}
-                                  className="flex-1 rounded-md border border-gray-300 px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-50"
-                                >
-                                  Clear
-                                </button>
-                              </div>
-                            )}
-                            {eraseError && <p className="mt-1 text-[10px] text-red-600">{eraseError}</p>}
-                          </>
-                        )}
-                        {hasEdits && (
-                          <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-gray-500">
-                            <span className="truncate">
-                              {addCount > 0 && `+${addCount} added`}
-                              {addCount > 0 && removeCount > 0 && ' · '}
-                              {removeCount > 0 && `−${removeCount} removed`}
-                            </span>
-                            {/* Reset clears everyone's edits on this flight, so it stays with staff. */}
-                            {data.viewerIsStaff && (
-                              <button
-                                onClick={resetPointEdits}
-                                disabled={savingPoint}
-                                className="shrink-0 text-gray-400 underline hover:text-red-600 disabled:opacity-50"
-                              >
-                                Reset
-                              </button>
-                            )}
+                              )
+                            })}
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )
+                          <p className="mt-1 text-[10px] leading-snug text-gray-500">
+                            {eraseTool === null && (
+                              <>
+                                Click the map to <span className="font-medium text-amber-600">add</span> a plant;
+                                click a dot to <span className="font-medium text-red-600">remove</span> it.
+                              </>
+                            )}
+                            {eraseTool === 'rect' && (
+                              <>
+                                Drag a box over the plants to{' '}
+                                <span className="font-medium text-red-600">remove</span> them all at once.
+                              </>
+                            )}
+                            {eraseTool === 'lasso' && (
+                              <>
+                                Click around the area, then click the first point (or double-click) to close it and{' '}
+                                <span className="font-medium text-red-600">remove</span> everything inside.
+                              </>
+                            )}
+                            {(savingPoint || pendingSaves > 0) && <span className="text-gray-400"> · saving…</span>}
+                          </p>
+                          {eraseTool === 'lasso' && lassoVerts > 0 && (
+                            <div className="mt-1 flex gap-1">
+                              <button
+                                onClick={() => finishLassoRef.current()}
+                                disabled={lassoVerts < 3}
+                                className="flex-1 rounded-md bg-gray-900 px-2 py-1 text-[10px] font-medium text-white hover:bg-black disabled:opacity-40"
+                              >
+                                Finish shape
+                              </button>
+                              <button
+                                onClick={clearEraseGeometry}
+                                className="flex-1 rounded-md border border-gray-300 px-2 py-1 text-[10px] text-gray-600 hover:bg-gray-50"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                          {eraseError && <p className="mt-1 text-[10px] text-red-600">{eraseError}</p>}
+                        </>
+                      )}
+                      {hasEdits && (
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-gray-500">
+                          <span className="truncate">
+                            {addCount > 0 && `+${addCount} added`}
+                            {addCount > 0 && removeCount > 0 && ' · '}
+                            {removeCount > 0 && `−${removeCount} removed`}
+                          </span>
+                          {/* Reset clears everyone's edits on this flight, so it stays with staff. */}
+                          {data.viewerIsStaff && (
+                            <button
+                              onClick={resetPointEdits}
+                              disabled={savingPoint}
+                              className="shrink-0 text-gray-400 underline hover:text-red-600 disabled:opacity-50"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {rgbLayer?.healthUrl &&
+                layerRow({
+                  title: 'Plant health',
+                  checked: rgbOn && showHealth,
+                  onChange: (on) => {
+                    setShowHealth(on)
+                    if (on) showPhoto()
+                  },
+                  note: healthCounts && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-[#ef4444]" />
+                      {healthCounts.stressed.toLocaleString()} stressed
+                      <span className="ml-1 h-2 w-2 rounded-full bg-[#f97316]" />
+                      {healthCounts.sparse.toLocaleString()} sparse
+                    </span>
+                  ),
+                })}
+
+              {/* One species switch: the species map when this flight has one, and any species plots people drew. */}
+              {layerRow({
+                title: speciesBoxes ? 'Species map' : ANNOT_META.species.label,
+                tour: 'species-toggle',
+                tip: speciesBoxes
+                  ? 'Named from the photos, not confirmed on the ground. Click a box for its details and how sure the name is.'
+                  : undefined,
+                checked: speciesBoxes ? rgbOn && showSpeciesBoxes : annot.species,
+                onChange: (on) => {
+                  setAnnot((p) => ({ ...p, species: on }))
+                  if (speciesBoxes) {
+                    setShowSpeciesBoxes(on)
+                    if (on) showPhoto()
+                  }
+                },
+                note: speciesBoxes && (
+                  <>
+                    {speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of {speciesBoxes.features.length}{' '}
+                    areas named
+                    {data.viewerIsStaff && !rgbLayer?.speciesBoxesShared && ', PLNT staff only'}
+                  </>
+                ),
+                action: (
+                  <>
+                    {annot.species &&
+                      !draft &&
+                      (isDrawing ? (
+                        drawMode === 'species' && (
+                          <span className="text-[11px] font-medium text-green-600 shrink-0">Drawing…</span>
+                        )
+                      ) : (
+                        <button
+                          onClick={() => startDrawing('species')}
+                          data-tour="draw-species"
+                          className="flex items-center gap-1 rounded bg-green-600 text-white px-2 py-0.5 text-[11px] font-medium hover:bg-green-700 shrink-0"
+                          title="Draw a species plot"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Draw
+                        </button>
+                      ))}
+                  </>
+                ),
               })}
 
-              {/* Plot data — draw + tag boundary plots */}
-              <div className="mt-1 pt-1.5 border-t border-gray-100">
-                <p className="px-1.5 pb-1 text-[11px] font-medium uppercase tracking-wide text-gray-400">Plot data</p>
-                {/* Block row, with its own Draw button. Size is grouped beneath and
-                    is captured together with block when you draw a block plot. */}
-                <div className="flex items-center gap-2 rounded p-1.5 hover:bg-gray-50">
-                  <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={annot.block}
-                      onChange={(e) => setAnnot((p) => ({ ...p, block: e.target.checked }))}
-                      className="rounded border-gray-300"
-                      data-tour="block-toggle"
-                    />
-                    <span className="text-sm text-gray-800 truncate">{ANNOT_META.block.label}</span>
-                  </label>
-                  {annot.block &&
-                    !draft &&
-                    (isDrawing ? (
-                      drawMode === 'block' && (
-                        <span className="text-[11px] font-medium text-green-600 shrink-0">Drawing…</span>
-                      )
-                    ) : (
-                      <button
-                        onClick={() => startDrawing('block')}
-                        data-tour="draw-block"
-                        className="flex items-center gap-1 rounded bg-green-600 text-white px-2 py-0.5 text-[11px] font-medium hover:bg-green-700 shrink-0"
-                        title="Draw a block plot"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Draw
-                      </button>
-                    ))}
-                </div>
-                <label className="flex items-center gap-2 cursor-pointer rounded p-1.5 pl-7 hover:bg-gray-50">
+              {/* Block row, with its own Draw button. Size is grouped beneath and
+                  is captured together with block when you draw a block plot. */}
+              <div>
+                {layerRow({
+                  title: ANNOT_META.block.label,
+                  tour: 'block-toggle',
+                  checked: annot.block,
+                  onChange: (on) => setAnnot((p) => ({ ...p, block: on })),
+                  action: (
+                    <>
+                      {annot.block &&
+                        !draft &&
+                        (isDrawing ? (
+                          drawMode === 'block' && (
+                            <span className="text-[11px] font-medium text-green-600 shrink-0">Drawing…</span>
+                          )
+                        ) : (
+                          <button
+                            onClick={() => startDrawing('block')}
+                            data-tour="draw-block"
+                            className="flex items-center gap-1 rounded bg-green-600 text-white px-2 py-0.5 text-[11px] font-medium hover:bg-green-700 shrink-0"
+                            title="Draw a block plot"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Draw
+                          </button>
+                        ))}
+                    </>
+                  ),
+                })}
+                <label className="flex items-center gap-2 cursor-pointer rounded p-1.5 pl-8 hover:bg-gray-50">
                   <input
                     type="checkbox"
                     checked={annot.size}
@@ -4484,7 +4547,7 @@ export default function SharedPropertyMap({
                 {showMethodNotes && plots.some((p) => p.bayRef) && annot.block && (
                   <>
                     <label
-                      className="flex items-center gap-2 cursor-pointer rounded p-1.5 pl-7 hover:bg-gray-50"
+                      className="flex items-center gap-2 cursor-pointer rounded p-1.5 pl-8 hover:bg-gray-50"
                       title="Colour each bay by how it was counted"
                     >
                       <input
@@ -4509,36 +4572,6 @@ export default function SharedPropertyMap({
                     )}
                   </>
                 )}
-                {/* Species row, with its own Draw button */}
-                <div className="flex items-center gap-2 rounded p-1.5 hover:bg-gray-50">
-                  <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={annot.species}
-                      onChange={(e) => setAnnot((p) => ({ ...p, species: e.target.checked }))}
-                      className="rounded border-gray-300"
-                      data-tour="species-toggle"
-                    />
-                    <span className="text-sm text-gray-800 truncate">{ANNOT_META.species.label}</span>
-                  </label>
-                  {annot.species &&
-                    !draft &&
-                    (isDrawing ? (
-                      drawMode === 'species' && (
-                        <span className="text-[11px] font-medium text-green-600 shrink-0">Drawing…</span>
-                      )
-                    ) : (
-                      <button
-                        onClick={() => startDrawing('species')}
-                        data-tour="draw-species"
-                        className="flex items-center gap-1 rounded bg-green-600 text-white px-2 py-0.5 text-[11px] font-medium hover:bg-green-700 shrink-0"
-                        title="Draw a species plot"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Draw
-                      </button>
-                    ))}
-                </div>
                 {!anyAnnot && (
                   <p className="px-1.5 pt-0.5 text-[11px] text-gray-400">Turn on Block or Species to draw.</p>
                 )}
