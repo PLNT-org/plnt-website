@@ -5,7 +5,10 @@
 //   set -a; source .env.local; set +a
 //   node scripts/publish-flight-layer.mjs layer  <share> <flight_key> <ndvi|ndre|chm> <tile_dir> <min> <max>
 //   node scripts/publish-flight-layer.mjs tiles  <same arguments>      upload the tiles only, don't list the layer yet
-//   node scripts/publish-flight-layer.mjs report <share> <flight_key> <file.pdf> "<button title>"
+//   node scripts/publish-flight-layer.mjs report <share> <flight_key> <file.pdf> "<button title>" [--staff | --everyone]
+//
+// --staff shows the report only to the @plnt.net viewers on the link, --everyone to all its viewers.
+// With neither, a report being replaced keeps its viewers and a new one shows to everyone.
 //
 // tile_dir holds {z}/{x}/{y}.webp (gdal2tiles.py --xyz --tiledriver=WEBP), already coloured with
 // the viewer's red-yellow-green ramp between min and max.
@@ -24,7 +27,7 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.
 const token = (String(shareRef).match(/\/share\/([^/?#\s]+)/) || [null, String(shareRef)])[1].trim()
 
 async function loadShare() {
-  const { data, error } = await supabase.from('property_shares').select('id, title, flights, layers').eq('token', token).single()
+  const { data, error } = await supabase.from('property_shares').select('id, title, flights, layers, allowed_emails').eq('token', token).single()
   if (error || !data) throw new Error(`Share not found for token ${token}`)
   const flight = (data.flights || []).find((f) => f.key === flightKey)
   if (!flight) throw new Error(`Flight "${flightKey}" is not on "${data.title}"`)
@@ -52,14 +55,18 @@ const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return
 
 const { share } = await loadShare()
 if (mode === 'report') {
-  const [file, title] = rest
+  const [file, title, who] = rest
+  if (who && !['--staff', '--everyone'].includes(who)) throw new Error('viewers: --staff or --everyone')
   if (!file || !title) throw new Error('report needs <file.pdf> "<button title>"')
   const path = `${share.id}/${flightKey}/reports/${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}.pdf`
+  const staff = (share.allowed_emails || []).filter((e) => /^[^@]+@plnt\.net$/i.test(e.trim()))
+  if (who === '--staff' && !staff.length) throw new Error('no @plnt.net viewer is on this link')
   await upload(path, readFileSync(file), 'application/pdf')
   const now = await loadShare()
-  now.flight.reports = [...(now.flight.reports || []).filter((r) => r.path !== path), { title, path }]
+  const emails = who === '--staff' ? staff : who === '--everyone' ? undefined : now.flight.reports?.find((r) => r.path === path)?.emails
+  now.flight.reports = [...(now.flight.reports || []).filter((r) => r.path !== path), { title, path, ...(emails ? { emails } : {}) }]
   await save(now.share, now.flight)
-  console.log(`✅ "${title}" added to "${now.share.title}", flight ${flightKey} -> ${path}`)
+  console.log(`✅ "${title}" added to "${now.share.title}", flight ${flightKey} -> ${path}${emails ? ` (only ${emails.length} named viewers)` : ''}`)
 } else {
   const [type, dir, min, max] = rest
   if (!['ndvi', 'ndre', 'chm'].includes(type) || !dir || !Number.isFinite(Number(min)) || !Number.isFinite(Number(max))) throw new Error('layer needs <ndvi|ndre|chm> <tile_dir> <min> <max>')
