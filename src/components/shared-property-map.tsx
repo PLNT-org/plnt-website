@@ -210,6 +210,7 @@ export interface ShareLayer {
   plant_count?: number // in-boundary plant count (RGB layer only); shown when RGB is active
   pointsUrl?: string // signed URL to points.json ([[lat,lng],...]); per-plant dots, RGB only
   healthUrl?: string // signed URL to health.json ([[lat,lng,kind,reason],...]); flagged plants, RGB only
+  speciesBoxesUrl?: string // signed URL to species_boxes.geojson; blocks named by eye, only sent to PLNT staff
   plotSizeUrl?: string // signed URL to plot_sizes.json; average plant height / crown width per plot, RGB only
   inventoryBays?: boolean // this flight lists its published species bays in the inventory (RGB only)
   maxNativeZoom?: number // deepest zoom this layer has tiles for (default 22)
@@ -265,6 +266,29 @@ const ptKey = (lat: number, lng: number) => `${lat.toFixed(6)},${lng.toFixed(6)}
 // Health flags from the RGB screen: a stressed plant (browning, yellowing, discoloured, declined) or a sparse canopy.
 type HealthFlag = { kind: string; reason: string }
 const HEALTH_COLORS: Record<string, string> = { stressed: '#ef4444', sparse: '#f97316' }
+// Blocks of stock named by eye from the photos (staff only until the nursery confirms them).
+type SpeciesBoxProps = {
+  label: string
+  bay: string
+  common: string
+  botanical: string
+  confidence: 'High' | 'Medium' | 'Low' | 'Unknown' | 'None' // Unknown = not identified, None = empty pots
+  could_also_be: string
+  what_shows: string
+  can: string
+  counted_plants: number
+}
+type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
+const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
+// Same marks as the printed species map: none = high, ? = probable, ?? = a guess to check.
+const speciesName = (p: SpeciesBoxProps) =>
+  (p.common || p.botanical) + (p.confidence === 'Medium' ? ' ?' : p.confidence === 'Low' ? ' ??' : '')
+const speciesColor = (p: SpeciesBoxProps) => {
+  if (!speciesNamed(p)) return '#d1d5db'
+  let h = 0
+  for (const c of p.common || p.botanical) h = (h * 31 + c.charCodeAt(0)) % 360
+  return `hsl(${h}, 90%, 62%)`
+}
 const healthLabel = (h: HealthFlag) => `${h.kind === 'sparse' ? 'Sparse canopy' : 'Stressed'}: ${h.reason}`
 
 // Multi-select erase: drag a box, or click out a free-form lasso. `null` is the
@@ -511,6 +535,9 @@ export default function SharedPropertyMap({
   const [healthCounts, setHealthCounts] = useState<{ stressed: number; sparse: number } | null>(null)
   // The raw flag rows, kept for per-bay counts on the bay card.
   const [healthRows, setHealthRows] = useState<[number, number, string, string][] | null>(null)
+  // Species boxes (staff only). Off until asked for: while shown they take the clicks from the bays under them.
+  const [speciesBoxes, setSpeciesBoxes] = useState<SpeciesBoxFile | null>(null)
+  const [showSpeciesBoxes, setShowSpeciesBoxes] = useState(false)
   // Average plant size per plot for this flight, measured from the imagery (PLNT publishes the file).
   const [plotSizes, setPlotSizes] = useState<PlotSizeFile | null>(null)
   // True while the map is zoomed out too far to draw single plants (see dotStyle).
@@ -907,6 +934,7 @@ export default function SharedPropertyMap({
     // swallows clicks on anything under it. Bays and viewer plots get their own
     // panes above it so they stay clickable; plots sit above bays.
     map.createPane('bays').style.zIndex = '410'
+    map.createPane('species').style.zIndex = '415'
     map.createPane('plots').style.zIndex = '420'
     // The walkthrough's block outline sits above both, and never takes clicks.
     const tourPane = map.createPane('tour')
@@ -1086,6 +1114,21 @@ export default function SharedPropertyMap({
       cancelled = true
     }
   }, [plotSizeUrl])
+  const speciesBoxesUrl = rgbLayer?.speciesBoxesUrl
+  useEffect(() => {
+    setSpeciesBoxes(null)
+    if (!speciesBoxesUrl) return
+    let cancelled = false
+    fetch(speciesBoxesUrl)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: SpeciesBoxFile | null) => {
+        if (!cancelled && j && Array.isArray(j.features)) setSpeciesBoxes(j)
+      })
+      .catch((err) => console.error('Failed to load species boxes:', err))
+    return () => {
+      cancelled = true
+    }
+  }, [speciesBoxesUrl])
   // Displayed count = the baked detection count, plus viewer corrections. A
   // 'remove' only ever hides a real detected dot, so this stays accurate even
   // before points.json loads (no need to diff the full array).
@@ -2497,6 +2540,66 @@ export default function SharedPropertyMap({
     }
   }, [plots, annot.block, selectedBayId, reviewer, editingCount, dotsHidden, isDrawing, flightKey])
 
+  // Draw the species boxes. A box carries its name once it is wide enough on screen to hold it.
+  const rgbOn = !!visible['rgb']
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !speciesBoxes || !showSpeciesBoxes || !rgbOn) return
+    const group = L.layerGroup().addTo(map)
+    const boxes = speciesBoxes.features.map((f) => {
+      const p = f.properties
+      const color = speciesColor(p)
+      const poly = L.polygon(
+        f.geometry.coordinates[0].map(([lng, lat]) => [lat, lng] as [number, number]),
+        {
+          pane: 'species',
+          interactive: !editingCount && !isDrawing,
+          color,
+          weight: speciesNamed(p) ? 2 : 1,
+          dashArray: speciesNamed(p) ? undefined : '4 4',
+          fillColor: color,
+          fillOpacity: speciesNamed(p) ? 0.15 : 0.03,
+        }
+      )
+      const row = (k: string, v: string) => (v ? `<div style="margin-top:2px;"><strong>${k}:</strong> ${escapeHtml(v)}</div>` : '')
+      poly.bindPopup(
+        `<div style="font-size:12px;line-height:1.4;">` +
+          `<div style="font-weight:700;font-size:13px;">${escapeHtml(p.common || p.botanical)}</div>` +
+          (p.common ? `<div style="font-style:italic;">${escapeHtml(p.botanical)}</div>` : '') +
+          row('Confidence', speciesNamed(p) ? p.confidence : '') +
+          row('What shows', p.what_shows) +
+          row('Could also be', p.could_also_be) +
+          row('Container', p.can) +
+          `<div style="margin-top:2px;"><strong>Plants:</strong> ${p.counted_plants.toLocaleString()}</div>` +
+          `<div style="margin-top:4px;color:#6b7280;">Bay ${escapeHtml(p.bay)} · box ${escapeHtml(p.label)} · named from photos, not confirmed</div>` +
+          `</div>`,
+        { maxWidth: 260 }
+      )
+      poly.addTo(group)
+      return { poly, p, labelled: null as boolean | null }
+    })
+    const label = () => {
+      for (const b of boxes) {
+        const bb = b.poly.getBounds()
+        const width = map.latLngToContainerPoint(bb.getNorthEast()).x - map.latLngToContainerPoint(bb.getSouthWest()).x
+        const fits = speciesNamed(b.p) && width > speciesName(b.p).length * 6 + 12
+        if (fits === b.labelled) continue
+        b.labelled = fits
+        b.poly.unbindTooltip()
+        b.poly.bindTooltip(
+          escapeHtml(speciesName(b.p)),
+          fits ? { permanent: true, direction: 'center', className: 'plnt-species-label' } : { sticky: true }
+        )
+      }
+    }
+    label()
+    map.on('zoomend', label)
+    return () => {
+      map.off('zoomend', label)
+      map.removeLayer(group)
+    }
+  }, [speciesBoxes, showSpeciesBoxes, rgbOn, editingCount, isDrawing])
+
   // Frame a bay and select it (from the orders sheet).
   const goToBay = useCallback(
     (plotId: string | null) => {
@@ -3644,6 +3747,7 @@ export default function SharedPropertyMap({
         .plnt-plot-label { background: transparent; border: none; box-shadow: none; padding: 0; margin: 0; overflow: visible; pointer-events: none; }
         .plnt-plot-label::before { display: none; }
         .plnt-label-inner { display: inline-block; white-space: nowrap; transform-origin: center center; color: #fff; font-weight: 700; line-height: 1; text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.85); pointer-events: none; }
+        .plnt-species-label { background: rgba(0, 0, 0, 0.6); border: none; box-shadow: none; color: #fff; font-size: 11px; font-weight: 600; padding: 0 4px; pointer-events: none; }
         .plnt-target { background: transparent; border: none; }
         .plnt-target-pin { display: flex; align-items: center; justify-content: center; border-radius: 9999px;
           background: var(--c); color: #fff; font-weight: 800; line-height: 1; cursor: pointer;
@@ -4004,6 +4108,24 @@ export default function SharedPropertyMap({
                         <span className="h-2.5 w-2.5 rounded-full bg-[#f97316] shrink-0 ring-1 ring-white -ml-1" />
                         <span className="text-xs text-gray-600 flex-1">
                           Health flags ({healthCounts.stressed.toLocaleString()} stressed · {healthCounts.sparse.toLocaleString()} sparse)
+                        </span>
+                      </label>
+                    )}
+                    {layer.type === 'rgb' && isOn && speciesBoxes && (
+                      <label
+                        className="flex items-center gap-2 cursor-pointer pl-6 pt-1.5"
+                        title="Named from the photos, not confirmed. No mark = high confidence, ? = probable, ?? = a guess to check."
+                      >
+                        <input
+                          type="checkbox"
+                          checked={showSpeciesBoxes}
+                          onChange={(e) => setShowSpeciesBoxes(e.target.checked)}
+                          className="rounded border-gray-300"
+                        />
+                        <Square className="h-3 w-3 text-gray-500 shrink-0" />
+                        <span className="text-xs text-gray-600 flex-1">
+                          Species, unconfirmed ({speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of{' '}
+                          {speciesBoxes.features.length} boxes named) · PLNT staff only
                         </span>
                       </label>
                     )}
