@@ -5858,12 +5858,6 @@ export default function SharedPropertyMap({
                   {speciesLines.map((l) => {
                     const expanded = invExpanded.has(l.key)
                     const none = <span className="text-gray-300">—</span>
-                    // Unidentified boxes are different plants, so the line has no average; each box has its own size.
-                    const varies = (
-                      <span className="text-xs text-gray-500" title="Different plants. Open the line to see the size of each.">
-                        varies
-                      </span>
-                    )
                     return (
                       <Fragment key={l.key}>
                         <tr
@@ -5897,12 +5891,8 @@ export default function SharedPropertyMap({
                           <td className="px-3 py-2 text-right tabular-nums font-semibold text-gray-900">
                             {l.count.toLocaleString()}
                           </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">
-                            {inchesText(l.height) ?? (l.boxes.some((b) => b.height_in != null) ? varies : none)}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">
-                            {inchesText(l.width) ?? (l.boxes.some((b) => b.width_in != null) ? varies : none)}
-                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.height) ?? none}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-gray-700">{inchesText(l.width) ?? none}</td>
                           {showCaliperCol && (
                             <td className="px-3 py-2 text-right tabular-nums text-gray-700">
                               {l.caliper != null ? `${l.caliper.toFixed(1)} in` : none}
