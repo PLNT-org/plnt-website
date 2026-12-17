@@ -22,6 +22,9 @@ interface StoredLayer {
   points_path?: string
   health_path?: string // flagged plants ([[lat,lng,kind,reason],...]) next to points.json
   species_boxes_path?: string // GeoJSON of blocks named by eye from the photos, unconfirmed. Only ever sent to PLNT staff.
+  // The same boxes as everyone else on the share may see them (no working notes such as points without
+  // a plant). Absent = the boxes are staff only.
+  species_boxes_client_path?: string
   plot_size_path?: string // average plant size per plot ({unit, plots: {plotId: {height, width, ...}}})
   // Optional: only these viewer emails receive the sizes. Absent = everyone on the share.
   plot_size_emails?: string[]
@@ -199,10 +202,14 @@ export async function POST(
             // No health file — dots just stay green.
           }
         }
-        // Unconfirmed names: staff only, whatever else the viewer may see on this link.
-        if (layer.species_boxes_path && viewerIsStaff) {
+        // Staff get the working file; everyone else only the version published for them, if there is one.
+        const speciesPath = viewerIsStaff
+          ? layer.species_boxes_path ?? layer.species_boxes_client_path
+          : layer.species_boxes_client_path
+        if (speciesPath) {
           try {
-            out.speciesBoxesUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, layer.species_boxes_path, SIGNED_URL_TTL)
+            out.speciesBoxesUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, speciesPath, SIGNED_URL_TTL)
+            out.speciesBoxesShared = !!layer.species_boxes_client_path
           } catch {
             // No species file: the map just doesn't offer the boxes.
           }

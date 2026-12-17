@@ -210,7 +210,8 @@ export interface ShareLayer {
   plant_count?: number // in-boundary plant count (RGB layer only); shown when RGB is active
   pointsUrl?: string // signed URL to points.json ([[lat,lng],...]); per-plant dots, RGB only
   healthUrl?: string // signed URL to health.json ([[lat,lng,kind,reason],...]); flagged plants, RGB only
-  speciesBoxesUrl?: string // signed URL to species_boxes.geojson; blocks named by eye, only sent to PLNT staff
+  speciesBoxesUrl?: string // signed URL to species_boxes.geojson; blocks named by eye from the photos
+  speciesBoxesShared?: boolean // everyone on the share gets the boxes, not just PLNT staff
   plotSizeUrl?: string // signed URL to plot_sizes.json; average plant height / crown width per plot, RGB only
   inventoryBays?: boolean // this flight lists its published species bays in the inventory (RGB only)
   maxNativeZoom?: number // deepest zoom this layer has tiles for (default 22)
@@ -266,7 +267,7 @@ const ptKey = (lat: number, lng: number) => `${lat.toFixed(6)},${lng.toFixed(6)}
 // Health flags from the RGB screen: a stressed plant (browning, yellowing, discoloured, declined) or a sparse canopy.
 type HealthFlag = { kind: string; reason: string }
 const HEALTH_COLORS: Record<string, string> = { stressed: '#ef4444', sparse: '#f97316' }
-// Blocks of stock named by eye from the photos (staff only until the nursery confirms them).
+// Blocks of stock named by eye from the photos.
 type SpeciesBoxProps = {
   label: string
   bay: string
@@ -286,9 +287,7 @@ type SpeciesBoxProps = {
 }
 type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
 const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
-// Same marks as the printed species map: none = high, ? = probable, ?? = a guess to check.
-const speciesName = (p: SpeciesBoxProps) =>
-  (p.common || p.botanical) + (p.confidence === 'Medium' ? ' ?' : p.confidence === 'Low' ? ' ??' : '')
+const speciesName = (p: SpeciesBoxProps) => p.common || p.botanical
 // '#15' = 15 gallon. The growers' lists write box sizes as a bare 24, 36 or 48 (inches).
 const containerName = (can: string) => {
   const n = can.replace('#', '')
@@ -602,7 +601,7 @@ export default function SharedPropertyMap({
   const [healthCounts, setHealthCounts] = useState<{ stressed: number; sparse: number } | null>(null)
   // The raw flag rows, kept for per-bay counts on the bay card.
   const [healthRows, setHealthRows] = useState<[number, number, string, string][] | null>(null)
-  // Species boxes (staff only). Off until asked for: while shown they take the clicks from the bays under them.
+  // Species boxes. Off until asked for: while shown they take the clicks from the bays under them.
   const [speciesBoxes, setSpeciesBoxes] = useState<SpeciesBoxFile | null>(null)
   const [showSpeciesBoxes, setShowSpeciesBoxes] = useState(false)
   // The species box whose card is open, by its label, and the drawn boxes so it can be highlighted.
@@ -3655,7 +3654,7 @@ export default function SharedPropertyMap({
   const showInvHeight = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.height != null)
   const showInvCaliper = !!rgbLayer?.inventoryBays && invIds.some((id) => plotSizes?.plots[id]?.caliper_in != null)
 
-  // The species boxes are only ever sent to PLNT staff, so these lines and columns are too.
+  // Species lines and their columns show to whoever is sent the species boxes.
   const hasSpeciesLines = speciesLines.length > 0
   const showHeightCol = showInvHeight || hasSpeciesLines
   const showCaliperCol = showInvCaliper || speciesLines.some((l) => l.caliper != null)
@@ -4315,7 +4314,7 @@ export default function SharedPropertyMap({
                     {layer.type === 'rgb' && isOn && speciesBoxes && (
                       <label
                         className="flex items-center gap-2 cursor-pointer pl-6 pt-1.5"
-                        title="Named from the photos, not confirmed. No mark = high confidence, ? = probable, ?? = a guess to check."
+                        title="Named from the photos, not confirmed on the ground. Click a box for its details and how sure the name is."
                       >
                         <input
                           type="checkbox"
@@ -4325,8 +4324,9 @@ export default function SharedPropertyMap({
                         />
                         <Square className="h-3 w-3 text-gray-500 shrink-0" />
                         <span className="text-xs text-gray-600 flex-1">
-                          Species, unconfirmed ({speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of{' '}
-                          {speciesBoxes.features.length} boxes named) · PLNT staff only
+                          Species map ({speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of{' '}
+                          {speciesBoxes.features.length} boxes named)
+                          {data.viewerIsStaff && !layer.speciesBoxesShared && ' · PLNT staff only'}
                         </span>
                       </label>
                     )}
@@ -5031,7 +5031,7 @@ export default function SharedPropertyMap({
         </div>
       )}
 
-      {/* Species card: one species box's container, plant count and sizes (PLNT staff only) */}
+      {/* Species card: one species box's container, plant count and sizes */}
       {speciesCard && !ordersOpen && (
         <div
           data-testid="species-card"
@@ -5064,7 +5064,7 @@ export default function SharedPropertyMap({
           </div>
           {(() => {
             const tiles: [string, string][] = [
-              [speciesCard.confidence === 'None' ? 'Counted points' : 'Plants', speciesCard.counted_plants.toLocaleString()],
+              [speciesCard.confidence === 'None' ? 'Counted points' : 'Plants', speciesCard.counted_plants ? speciesCard.counted_plants.toLocaleString() : 'Not counted'],
             ]
             if (speciesCard.botanical !== 'No plant seen') tiles.unshift(['Container', containerName(speciesCard.can)])
             if (speciesCard.confidence !== 'None') {
@@ -5820,9 +5820,14 @@ export default function SharedPropertyMap({
                     <tr className="bg-[#eef5ef]">
                       <td colSpan={invColCount} className="px-3 py-2 text-xs text-[#144733]">
                         <div className="sticky left-3 max-w-[calc(100vw-1.5rem)]">
-                        <span className="font-semibold">Species boxes, PLNT staff only.</span> Named from photos and
-                        unconfirmed unless marked. These are the same plants as any plots listed above, so don&apos;t add
-                        the two together.{showHealthCols && ' A plant without a health flag is not proven healthy: some stock can’t be judged from photos.'}
+                        <span className="font-semibold">
+                          Species map{data.viewerIsStaff && !rgbLayer?.speciesBoxesShared && ', PLNT staff only'}.
+                        </span>{' '}
+                        Named from the photos and not confirmed on the ground unless marked.
+                        {speciesSizeGroups.length > 0 &&
+                          ' These are the same plants as any plots listed above, so don’t add the two together.'}
+                        {showHealthCols &&
+                          ' A plant without a health flag is not proven healthy: some stock can’t be judged from photos.'}
                         </div>
                       </td>
                     </tr>

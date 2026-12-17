@@ -1,8 +1,10 @@
-// publish-flight-species-boxes.mjs — put blocks of stock named by eye on a published flight, for PLNT staff only.
+// publish-flight-species-boxes.mjs — put blocks of stock named by eye on a published flight.
 // Uploads a GeoJSON file next to the flight's points.json and records it as species_boxes_path on the rgb
 // layer. The access route sends it only to staff (@plnt.net addresses listed on the share by name).
+// With --everyone a second file goes to everyone else on the share: the same boxes without those marked as
+// having no plant (confidence None). Without --everyone, any such file is unlinked and the boxes are staff only.
 //
-//   node --env-file=.env.local scripts/publish-flight-species-boxes.mjs <share_url_or_token> <flight_key> <boxes.geojson> [--go]
+//   node --env-file=.env.local scripts/publish-flight-species-boxes.mjs <share_url_or_token> <flight_key> <boxes.geojson> [--everyone] [--go]
 //   node --env-file=.env.local scripts/publish-flight-species-boxes.mjs <share_url_or_token> <flight_key> --remove [--go]
 //
 // Without --go nothing is written. Each feature is a Polygon (lng/lat) with label, bay, common, botanical,
@@ -16,7 +18,8 @@ const LEVELS = ['High', 'Medium', 'Low', 'Unknown', 'None']
 
 async function main() {
   const go = process.argv.includes('--go')
-  const [shareRef, flightKey, file] = process.argv.slice(2).filter((a) => a !== '--go')
+  const everyone = process.argv.includes('--everyone')
+  const [shareRef, flightKey, file] = process.argv.slice(2).filter((a) => a !== '--go' && a !== '--everyone')
   if (!shareRef || !flightKey || !file) throw new Error('Usage: <share_url_or_token> <flight_key> <boxes.geojson | --remove> [--go]')
   const token = (shareRef.match(/\/share\/([^/?#\s]+)/)?.[1] ?? shareRef).trim()
   const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
@@ -30,6 +33,7 @@ async function main() {
 
   if (file === '--remove') {
     delete rgb.species_boxes_path
+    delete rgb.species_boxes_client_path
   } else {
     const doc = JSON.parse(readFileSync(file, 'utf8'))
     if (!doc.features?.length) throw new Error('No features in the file')
@@ -48,6 +52,17 @@ async function main() {
       if (e) throw e
     }
     rgb.species_boxes_path = path
+    delete rgb.species_boxes_client_path
+    if (everyone) {
+      const shared = { ...doc, features: doc.features.filter((f) => f.properties.confidence !== 'None') }
+      const clientPath = `${share.id}/${flightKey}/species_boxes_client.geojson`
+      console.log(`${shared.features.length} boxes for everyone on the share -> ${clientPath}`)
+      if (go) {
+        const { error: e } = await supabase.storage.from(BUCKET).upload(clientPath, JSON.stringify(shared), { contentType: 'application/json', upsert: true })
+        if (e) throw e
+      }
+      rgb.species_boxes_client_path = clientPath
+    }
   }
   const staff = (share.allowed_emails || []).filter((e) => /^[^@]+@plnt\.net$/.test(e)).length
   console.log(`"${share.title}" ${flightKey}: ${staff} staff viewers of ${share.allowed_emails.length} entries`)
