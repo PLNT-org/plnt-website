@@ -7,7 +7,7 @@ import { Layers, X, Maximize2, Minimize2, RotateCcw, Leaf, Pencil, Trash2, Check
 import { ShareWalkthrough, TourChip, TourPointers, type Tour, type TourStep } from '@/components/share-walkthrough'
 import { Slider } from '@/components/ui/slider'
 import { SPECIES_LIST } from '@/lib/species-list'
-import JSZip from 'jszip'
+import { buildInventoryXlsx } from '@/lib/share/inventory-xlsx'
 
 export type LayerType = 'rgb' | 'ndvi' | 'ndre' | 'chm'
 
@@ -3771,50 +3771,37 @@ export default function SharedPropertyMap({
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
     }
     const { headers, rows } = inventoryTable()
-    const csv = [headers, ...rows].map((r) => r.map(cell).join(',')).join('\n')
-    saveFile(new Blob([csv], { type: 'text/csv' }), 'csv')
+    // A plain table, so inventory and accounting software can import it. The byte-order mark and
+    // Windows line endings make Excel read accents and symbols correctly when it opens the file.
+    const csv = '\uFEFF' + [headers, ...rows].map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n'
+    saveFile(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'csv')
   }
-  // A one-sheet .xlsx (Excel, Google Sheets, Numbers): numbers stay numbers, header row bold.
+  // A formatted one-sheet .xlsx (Excel, Google Sheets, Numbers): see buildInventoryXlsx.
   const exportInventoryXLSX = async () => {
     const { headers, rows } = inventoryTable()
-    const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-    const col = (i: number) => String.fromCharCode(65 + i)
-    const xmlRow = (r: (string | number)[], n: number, bold = false) =>
-      `<row r="${n}">${r
-        .map((v, i) =>
-          typeof v === 'number'
-            ? `<c r="${col(i)}${n}"><v>${v}</v></c>`
-            : `<c r="${col(i)}${n}" t="inlineStr"${bold ? ' s="1"' : ''}><is><t xml:space="preserve">${esc(v)}</t></is></c>`
-        )
-        .join('')}</row>`
-    const sheet =
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-      '<cols><col min="1" max="1" width="48" customWidth="1"/><col min="2" max="7" width="14" customWidth="1"/></cols>' +
-      `<sheetData>${[xmlRow(headers, 1, true), ...rows.map((r, i) => xmlRow(r, i + 2))].join('')}</sheetData></worksheet>`
-    const zip = new JSZip()
-    zip.file(
-      '[Content_Types].xml',
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'
-    )
-    zip.file(
-      '_rels/.rels',
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
-    )
-    zip.file(
-      'xl/workbook.xml',
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory" sheetId="1" r:id="rId1"/></sheets></workbook>'
-    )
-    zip.file(
-      'xl/_rels/workbook.xml.rels',
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
-    )
-    zip.file(
-      'xl/styles.xml',
-      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>'
-    )
-    zip.file('xl/worksheets/sheet1.xml', sheet)
-    const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const flight = data.flights?.find((f) => f.key === flightKey)
+    const flown = flight?.date
+      ? new Date(`${flight.date}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+      : null
+    const today = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+    const counted = typeof rgbLayer?.plant_count === 'number' ? `${effectiveCount.toLocaleString()} plants counted` : null
+    // The logo is decoration: the sheet is still built if it can't be fetched.
+    const logoPng = await fetch('/images/plnt-logo-tm.png')
+      .then(async (res) => (res.ok ? new Uint8Array(await res.arrayBuffer()) : null))
+      .catch(() => null)
+    const blob = await buildInventoryXlsx({
+      title: data.client_name || data.title || 'Plant inventory',
+      lines: [
+        // Many flight labels already carry their date.
+        ['Plant inventory', flight?.label, flown && !/\d{4}/.test(flight?.label ?? '') && `flown ${flown}`]
+          .filter(Boolean)
+          .join(' · '),
+        [`Exported ${today}`, counted].filter(Boolean).join(' · '),
+      ],
+      headers,
+      rows,
+      logoPng,
+    })
     saveFile(blob, 'xlsx')
   }
 
