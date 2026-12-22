@@ -131,7 +131,7 @@ const doc: LegalDoc = {
     {
       "t": "p",
       "label": "5.1 Cookies.",
-      "text": "We use cookies and similar technologies that are necessary to sign you in, keep your session secure, and remember your settings. [If PLNT uses an analytics service, name it here and describe the information it collects.]"
+      "text": "We use cookies and similar technologies that are necessary to sign you in, keep your session secure, and remember your settings. We also use Vercel Web Analytics, provided by Vercel Inc., to understand how the Platform is used. It records page views together with the page visited, the referring website, your browser, operating system, and device type, and your country. It does not use cookies."
     },
     {
       "t": "p",
