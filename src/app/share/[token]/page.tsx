@@ -38,6 +38,10 @@ export default function SharePage() {
   const [currentToken, setCurrentToken] = useState<string>(urlToken as string)
   // Which flight (date) within the current location is selected.
   const [selectedFlightKey, setSelectedFlightKey] = useState<string>('')
+  // First sign-in for this address (or new versions of the documents): the server asks for agreement
+  // to the Terms of Use and Privacy Policy, and the card shows the checkbox until it is ticked.
+  const [termsRequired, setTermsRequired] = useState(false)
+  const [termsAgreed, setTermsAgreed] = useState(false)
 
   // Open a location: redeem its email gate and load its layers. The same email
   // is authorized for every location in the dropdown, so this passes for each.
@@ -49,10 +53,14 @@ export default function SharePage() {
       const res = await fetch(`/api/share/${tok}/access`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: email.trim(), acceptTerms: termsRequired && termsAgreed }),
       })
       const body = await res.json()
       if (!res.ok) {
+        if (body.termsRequired && !termsRequired) {
+          setTermsRequired(true)
+          return
+        }
         setError(body.error || 'Unable to open this survey.')
         return
       }
@@ -208,16 +216,45 @@ export default function SharePage() {
           type="email"
           placeholder="you@example.com"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => {
+            setEmail(e.target.value)
+            // A different address may already have agreed; ask the server again.
+            setTermsRequired(false)
+            setTermsAgreed(false)
+            setError('')
+          }}
           onKeyDown={(e) => e.key === 'Enter' && submit()}
           autoFocus
         />
+
+        {termsRequired && (
+          <div className="flex items-start gap-2.5 mt-4">
+            <input
+              id="share-terms"
+              type="checkbox"
+              checked={termsAgreed}
+              onChange={(e) => setTermsAgreed(e.target.checked)}
+              className="h-4 w-4 mt-0.5 shrink-0 accent-green-600 cursor-pointer"
+            />
+            <label htmlFor="share-terms" className="text-sm text-gray-700 cursor-pointer">
+              I have read and agree to PLNT&apos;s{' '}
+              <a href="/terms" target="_blank" rel="noopener" className="font-medium text-green-700 underline hover:text-green-800">
+                Terms of Use
+              </a>{' '}
+              and{' '}
+              <a href="/privacy" target="_blank" rel="noopener" className="font-medium text-green-700 underline hover:text-green-800">
+                Privacy Policy
+              </a>
+              .
+            </label>
+          </div>
+        )}
 
         {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
 
         <Button
           onClick={submit}
-          disabled={loading || !email.trim()}
+          disabled={loading || !email.trim() || (termsRequired && !termsAgreed)}
           className="w-full mt-4 bg-green-600 hover:bg-green-700"
         >
           {loading ? (
@@ -225,7 +262,7 @@ export default function SharePage() {
           ) : (
             <>
               <Lock className="h-4 w-4 mr-2" />
-              View survey
+              {termsRequired ? 'Accept and view survey' : 'View survey'}
             </>
           )}
         </Button>

@@ -18,6 +18,7 @@ export type AccessOutcome =
   | 'expired'
   | 'not_found'
   | 'invalid_email'
+  | 'terms_required' // on the allowlist, but has not agreed to the current Terms of Use and Privacy Policy
 
 interface LogArgs {
   request: NextRequest
