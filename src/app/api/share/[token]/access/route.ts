@@ -3,6 +3,8 @@ import { createClient } from '@supabase/supabase-js'
 import { BUCKETS, getSignedUrl } from '@/lib/supabase/storage'
 import { signAccessToken, signTileSource, signEditToken } from '@/lib/share/access-token'
 import { logShareAccess } from '@/lib/share/access-log'
+import { hasAcceptedTerms, recordTermsAcceptance, termsApplyTo } from '@/lib/share/terms'
+import { PRIVACY_VERSION, TERMS_VERSION } from '@/lib/legal'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -82,7 +84,7 @@ export async function POST(
   { params }: { params: { token: string } }
 ) {
   try {
-    const { email } = await request.json()
+    const { email, acceptTerms } = await request.json()
     const normalizedEmail = String(email || '').trim().toLowerCase()
 
     if (!normalizedEmail.includes('@')) {
@@ -127,6 +129,32 @@ export async function POST(
         { error: 'This email is not authorized to view this survey.' },
         { status: 403 }
       )
+    }
+
+    // First sign-in (or new versions of the documents): a client must agree to the Terms of Use and
+    // Privacy Policy before anything on the link is sent. The page shows the checkbox on this answer.
+    if (termsApplyTo(normalizedEmail)) {
+      let accepted: boolean
+      try {
+        accepted = await hasAcceptedTerms(normalizedEmail)
+        if (!accepted && acceptTerms === true) {
+          await recordTermsAcceptance(request, normalizedEmail, share.id)
+          accepted = true
+        }
+      } catch {
+        return NextResponse.json({ error: 'Something went wrong. Please try again.' }, { status: 503 })
+      }
+      if (!accepted) {
+        await logShareAccess({
+          request, linkType: 'share', token: params.token, outcome: 'terms_required',
+          email: normalizedEmail, shareId: share.id,
+        })
+        return NextResponse.json(
+          { error: 'Please agree to the Terms of Use and Privacy Policy to continue.', termsRequired: true,
+            termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION },
+          { status: 403 }
+        )
+      }
     }
 
     await logShareAccess({

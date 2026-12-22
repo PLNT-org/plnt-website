@@ -977,6 +977,10 @@ export default function SharedPropertyMap({
       attribution: 'Imagery &copy; Google',
       maxZoom: 24,
     }).addTo(map)
+    // The Terms of Use and Privacy Policy every viewer agreed to, next to the map credits.
+    map.attributionControl.addAttribution(
+      '<a href="/terms" target="_blank" rel="noopener">Terms</a> · <a href="/privacy" target="_blank" rel="noopener">Privacy</a>'
+    )
 
     map.fitBounds([[south, west], [north, east]])
     zoomToDots(map)

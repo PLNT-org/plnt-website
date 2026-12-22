@@ -14,7 +14,7 @@ interface Entry {
   share_id: string | null
   share_label: string | null
   email: string | null
-  outcome: 'granted' | 'denied_email' | 'expired' | 'not_found' | 'invalid_email'
+  outcome: 'granted' | 'denied_email' | 'expired' | 'not_found' | 'invalid_email' | 'terms_required'
   ip: string | null
   user_agent: string | null
   created_at: string
@@ -26,6 +26,7 @@ const OUTCOME_LABEL: Record<Entry['outcome'], string> = {
   expired: 'Expired link',
   not_found: 'Unknown link',
   invalid_email: 'No email entered',
+  terms_required: 'Shown the terms',
 }
 
 const OUTCOME_STYLE: Record<Entry['outcome'], string> = {
@@ -34,6 +35,7 @@ const OUTCOME_STYLE: Record<Entry['outcome'], string> = {
   expired: 'bg-gray-100 text-gray-700',
   not_found: 'bg-red-100 text-red-800',
   invalid_email: 'bg-gray-100 text-gray-700',
+  terms_required: 'bg-blue-100 text-blue-800',
 }
 
 export default function ShareAccessPage() {
