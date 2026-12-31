@@ -80,3 +80,20 @@ export function verifyTileSource(shareId: string, flightKey: string, src: string
   if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null
   return prefix
 }
+
+// Species token: issued with a flight's species map to the people who may name its boxes. Scoped to
+// that flight, and carries their address so a choice is credited to whoever signed in.
+export function signSpeciesToken(shareId: string, flightKey: string, email: string): string {
+  const body = Buffer.from(JSON.stringify([shareId, flightKey, email, Date.now() + TTL_MS])).toString('base64url')
+  return `${body}.${hmac(`species|${body}`)}`
+}
+
+export function verifySpeciesToken(token: string): { shareId: string; flightKey: string; email: string } | null {
+  const [body, sig, extra] = token.split('.')
+  if (!body || !sig || extra !== undefined) return null
+  const expected = hmac(`species|${body}`)
+  if (sig.length !== expected.length) return null
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null
+  const [shareId, flightKey, email, exp] = JSON.parse(Buffer.from(body, 'base64url').toString())
+  return exp > Date.now() ? { shareId, flightKey, email } : null
+}
