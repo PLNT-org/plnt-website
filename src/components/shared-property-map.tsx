@@ -7,6 +7,7 @@ import { Layers, X, Maximize2, Minimize2, RotateCcw, Leaf, Pencil, Trash2, Check
 import { ShareWalkthrough, TourChip, TourPointers, type Tour, type TourStep } from '@/components/share-walkthrough'
 import { Slider } from '@/components/ui/slider'
 import { SPECIES_LIST } from '@/lib/species-list'
+import { SpeciesPicker } from '@/components/share-species-picker'
 import { buildInventoryXlsx } from '@/lib/share/inventory-xlsx'
 
 export type LayerType = 'rgb' | 'ndvi' | 'ndre' | 'chm'
@@ -212,6 +213,9 @@ export interface ShareLayer {
   healthUrl?: string // signed URL to health.json ([[lat,lng,kind,reason],...]); flagged plants, RGB only
   speciesBoxesUrl?: string // signed URL to species_boxes.geojson; blocks named by eye from the photos
   speciesBoxesShared?: boolean // everyone on the share gets the boxes, not just PLNT staff
+  speciesGuests?: number // staff only: how many people besides PLNT staff were given the map
+  speciesPicks?: Record<string, SpeciesPick> // species people chose on the card, by box label
+  speciesPickToken?: string // lets this viewer choose a box's species; sent only to those who may
   plotSizeUrl?: string // signed URL to plot_sizes.json; average plant height / crown width per plot, RGB only
   inventoryBays?: boolean // this flight lists its published species bays in the inventory (RGB only)
   maxNativeZoom?: number // deepest zoom this layer has tiles for (default 22)
@@ -284,8 +288,14 @@ type SpeciesBoxProps = {
   caliper_in?: number
   size_note?: string
   named_by?: string // who gave the name, when a person did; otherwise it was read from the photos
+  candidates?: string[] // the likeliest plants, best first; the card offers them to choose from
+  picked?: boolean // the name was chosen on the card
 }
-type SpeciesBoxFile = { features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
+type SpeciesPick = { species: string; by: string }
+// Choices made since the page loaded, by link and flight, then box label; null = taken back. Kept
+// outside the map because switching flights builds a new one from what the server first sent.
+const picksThisVisit = new Map<string, Record<string, SpeciesPick | null>>()
+type SpeciesBoxFile = { species_list?: string[]; features: { properties: SpeciesBoxProps; geometry: { coordinates: [number, number][][] } }[] }
 const speciesNamed = (p: SpeciesBoxProps) => p.confidence === 'High' || p.confidence === 'Medium' || p.confidence === 'Low'
 const speciesName = (p: SpeciesBoxProps) => p.common || p.botanical
 // A few boxes lie outside the numbered bays; their `bay` says so in words.
@@ -604,7 +614,8 @@ export default function SharedPropertyMap({
   // The raw flag rows, kept for per-bay counts on the bay card.
   const [healthRows, setHealthRows] = useState<[number, number, string, string][] | null>(null)
   // Species boxes, shown as soon as they load. While shown they take the clicks from the bays under them.
-  const [speciesBoxes, setSpeciesBoxes] = useState<SpeciesBoxFile | null>(null)
+  const [speciesFile, setSpeciesFile] = useState<SpeciesBoxFile | null>(null)
+  const [newPicks, setNewPicks] = useState(() => picksThisVisit.get(`${token}|${flightKey}`) ?? {})
   const [showSpeciesBoxes, setShowSpeciesBoxes] = useState(false)
   // The species box whose card is open, by its label, and the drawn boxes so it can be highlighted.
   const [selectedSpecies, setSelectedSpecies] = useState<string | null>(null)
@@ -1194,8 +1205,25 @@ export default function SharedPropertyMap({
     }
   }, [plotSizeUrl])
   const speciesBoxesUrl = rgbLayer?.speciesBoxesUrl
+  const savedPicks = rgbLayer?.speciesPicks
+  // The published boxes with people's choices laid over them, so the map, card and inventory agree.
+  const speciesBoxes = useMemo<SpeciesBoxFile | null>(() => {
+    if (!speciesFile) return null
+    return {
+      ...speciesFile,
+      features: speciesFile.features.map((f) => {
+        const label = f.properties.label
+        const pick = label in newPicks ? newPicks[label] : savedPicks?.[label]
+        if (!pick) return f
+        return {
+          ...f,
+          properties: { ...f.properties, common: '', botanical: pick.species, confidence: 'High', could_also_be: '', named_by: pick.by, picked: true },
+        }
+      }),
+    }
+  }, [speciesFile, savedPicks, newPicks])
   useEffect(() => {
-    setSpeciesBoxes(null)
+    setSpeciesFile(null)
     setSelectedSpecies(null)
     if (!speciesBoxesUrl) return
     let cancelled = false
@@ -1203,7 +1231,7 @@ export default function SharedPropertyMap({
       .then((r) => (r.ok ? r.json() : null))
       .then((j: SpeciesBoxFile | null) => {
         if (cancelled || !j || !Array.isArray(j.features)) return
-        setSpeciesBoxes(j)
+        setSpeciesFile(j)
         // A flight with a species map opens with it on (the one switch covers drawn species plots too).
         setShowSpeciesBoxes(true)
         setAnnot((p) => ({ ...p, species: true }))
@@ -2702,10 +2730,19 @@ export default function SharedPropertyMap({
     return () => {
       hit.poly.setStyle(hit.base)
     }
-  }, [selectedSpecies])
+    // The boxes are redrawn when a name changes.
+  }, [selectedSpecies, speciesBoxes])
   const speciesCard = selectedSpecies
     ? speciesBoxes?.features.find((f) => f.properties.label === selectedSpecies)?.properties ?? null
     : null
+
+  // Tells staff who else has the map.
+  const speciesAudience =
+    data.viewerIsStaff && !rgbLayer?.speciesBoxesShared
+      ? rgbLayer?.speciesGuests
+        ? `, PLNT staff and ${rgbLayer.speciesGuests} other${rgbLayer.speciesGuests === 1 ? '' : 's'}`
+        : ', PLNT staff only'
+      : null
 
   const speciesLines = useMemo(() => speciesBoxLines(speciesBoxes), [speciesBoxes])
   // Flag counts per species box label and per drawn plot id.
@@ -4469,7 +4506,7 @@ export default function SharedPropertyMap({
                   <>
                     {speciesBoxes.features.filter((f) => speciesNamed(f.properties)).length} of {speciesBoxes.features.length}{' '}
                     areas named
-                    {data.viewerIsStaff && !rgbLayer?.speciesBoxesShared && ', PLNT staff only'}
+                    {speciesAudience}
                   </>
                 ),
                 action: (
@@ -5079,8 +5116,22 @@ export default function SharedPropertyMap({
             </div>
             <div className="text-xl font-bold text-gray-900 leading-tight">{speciesCard.common || speciesCard.botanical}</div>
             {speciesCard.common && speciesCard.common !== speciesCard.botanical && <div className="text-sm italic text-gray-600">{speciesCard.botanical}</div>}
-            {speciesCard.named_by && <div className="mt-2 text-[12px] text-gray-600">Named by {speciesCard.named_by}</div>}
+            {speciesCard.named_by && !speciesCard.picked && <div className="mt-2 text-[12px] text-gray-600">Named by {speciesCard.named_by}</div>}
           </div>
+          <SpeciesPicker
+            key={speciesCard.label}
+            box={speciesCard}
+            list={speciesFile?.species_list}
+            token={token}
+            pickToken={rgbLayer?.speciesPickToken}
+            viewerEmail={viewerEmail}
+            onPicked={(pick) => {
+              const visit = `${token}|${flightKey}`
+              const next = { ...picksThisVisit.get(visit), [speciesCard.label]: pick }
+              picksThisVisit.set(visit, next)
+              setNewPicks(next)
+            }}
+          />
           {(() => {
             const tiles: [string, string][] = [
               [speciesCard.confidence === 'None' ? 'Counted points' : 'Plants', speciesCard.counted_plants ? speciesCard.counted_plants.toLocaleString() : 'Not counted'],
@@ -5101,7 +5152,7 @@ export default function SharedPropertyMap({
                     </div>
                   ))}
                 </div>
-                {speciesCard.could_also_be && (
+                {speciesCard.could_also_be && !(speciesCard.candidates?.length && rgbLayer?.speciesPickToken) && (
                   <div className="mx-4 mt-3 pt-2 border-t border-gray-100 text-sm">
                     <div className="text-[11px] text-gray-500">Could also be</div>
                     <div className="text-gray-900">{speciesCard.could_also_be}</div>
@@ -5839,7 +5890,7 @@ export default function SharedPropertyMap({
                       <td colSpan={invColCount} className="px-3 py-2 text-xs text-[#144733]">
                         <div className="sticky left-3 max-w-[calc(100vw-1.5rem)]">
                         <span className="font-semibold">
-                          Species map{data.viewerIsStaff && !rgbLayer?.speciesBoxesShared && ', PLNT staff only'}.
+                          Species map{speciesAudience}.
                         </span>{' '}
                         Named from the photos and not confirmed on the ground unless marked.
                         </div>

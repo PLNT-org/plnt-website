@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { BUCKETS, getSignedUrl } from '@/lib/supabase/storage'
-import { signAccessToken, signTileSource, signEditToken } from '@/lib/share/access-token'
+import { signAccessToken, signTileSource, signEditToken, signSpeciesToken } from '@/lib/share/access-token'
+import { readSpeciesPicks } from '@/lib/share/species-picks'
 import { logShareAccess } from '@/lib/share/access-log'
 import { hasAcceptedTerms, recordTermsAcceptance, termsApplyTo } from '@/lib/share/terms'
 import { PRIVACY_VERSION, TERMS_VERSION } from '@/lib/legal'
@@ -23,10 +24,13 @@ interface StoredLayer {
   plant_count?: number
   points_path?: string
   health_path?: string // flagged plants ([[lat,lng,kind,reason],...]) next to points.json
-  species_boxes_path?: string // GeoJSON of blocks named by eye from the photos, unconfirmed. Only ever sent to PLNT staff.
+  species_boxes_path?: string // GeoJSON of blocks named by eye from the photos, unconfirmed. Sent to PLNT staff and species_emails only.
   // The same boxes as everyone else on the share may see them (no working notes such as points without
   // a plant). Absent = the boxes are staff only.
   species_boxes_client_path?: string
+  // People besides PLNT staff who get the staff species map and may choose a box's species. Each must
+  // also be on the share's allowlist.
+  species_emails?: string[]
   plot_size_path?: string // average plant size per plot ({unit, plots: {plotId: {height, width, ...}}})
   // Optional: only these viewer emails receive the sizes. Absent = everyone on the share.
   plot_size_emails?: string[]
@@ -190,6 +194,16 @@ export async function POST(
       !layer.plot_size_emails ||
       layer.plot_size_emails.map((e) => e.trim().toLowerCase()).includes(normalizedEmail)
 
+    // The species map: staff and the people listed for it get the working file and may name its boxes.
+    const canPickSpecies = (layer: StoredLayer) =>
+      viewerIsStaff ||
+      (allowed.includes(normalizedEmail) &&
+        !!layer.species_emails?.some((e) => e.trim().toLowerCase() === normalizedEmail))
+    const allLayers = (Array.isArray(share.flights) ? (share.flights as StoredFlight[]) : []).flatMap((f) => f.layers || [])
+    const speciesPicks = allLayers.some((l) => l.species_boxes_client_path || (l.species_boxes_path && canPickSpecies(l)))
+      ? await readSpeciesPicks(share.id)
+      : null
+
     // Resolve a stored layer into client-ready URLs for a given flight.
     const resolveLayer = async (flightKey: string, layer: StoredLayer, tilesPrefix?: string) => {
       const base = {
@@ -230,14 +244,24 @@ export async function POST(
             // No health file — dots just stay green.
           }
         }
-        // Staff get the working file; everyone else only the version published for them, if there is one.
-        const speciesPath = viewerIsStaff
+        // Staff and the map's named people get the working file; everyone else only the version published for them, if there is one.
+        const speciesPath = canPickSpecies(layer)
           ? layer.species_boxes_path ?? layer.species_boxes_client_path
           : layer.species_boxes_client_path
         if (speciesPath) {
           try {
             out.speciesBoxesUrl = await getSignedUrl(BUCKETS.PROPERTY_SHARES, speciesPath, SIGNED_URL_TTL)
             out.speciesBoxesShared = !!layer.species_boxes_client_path
+            if (viewerIsStaff) out.speciesGuests = layer.species_emails?.length ?? 0
+            if (speciesPicks) {
+              // Other people's addresses go to staff only.
+              const by = (e: string) =>
+                viewerIsStaff || e === normalizedEmail ? e : e.endsWith('@plnt.net') ? 'PLNT' : 'someone on this link'
+              out.speciesPicks = Object.fromEntries(
+                Array.from(speciesPicks.get(flightKey) ?? [], ([label, p]) => [label, { species: p.species, by: by(p.by) }])
+              )
+              if (canPickSpecies(layer)) out.speciesPickToken = signSpeciesToken(share.id, flightKey, normalizedEmail)
+            }
           } catch {
             // No species file: the map just doesn't offer the boxes.
           }
